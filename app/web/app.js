@@ -1,4 +1,4 @@
-/* 清稿 ClearScan · 前端交互 */
+/* 正页 PageFix · 前端交互 */
 'use strict';
 
 const $ = (s, r = document) => r.querySelector(s);

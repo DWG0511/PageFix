@@ -32,7 +32,7 @@ def main() -> None:
     url = f"http://127.0.0.1:{port}"
 
     print("=" * 56)
-    print("  清稿 ClearScan  ·  文档扫描工作台")
+    print("  正页 PageFix  ·  文档扫描工作台")
     print("=" * 56)
     print(f"  本机访问 : {url}")
     print(f"  局域网   : http://{_local_ip()}:{port}")

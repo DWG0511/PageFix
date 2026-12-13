@@ -1,4 +1,4 @@
-"""清稿 ClearScan —— 自托管文档扫描工作台。
+"""正页 PageFix —— 自托管文档扫描工作台。
 
 一套服务同时服务 Windows 本地与飞牛 NAS（Docker）：
 浏览器负责交互，服务端负责检测、矫正、滤镜、OCR 与导出。
@@ -35,8 +35,8 @@ from .imaging import (
 from .ocr.engine import OcrEngine, OcrUnavailable
 from .ocr.table import build_table, grid_to_markdown
 
-VERSION = "1.0.9"
-APP_NAME = "清稿 ClearScan"
+VERSION = "2.0.0"
+APP_NAME = "正页 PageFix"
 
 app = FastAPI(title=APP_NAME, version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
 config.ensure_dirs()

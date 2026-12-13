@@ -1,10 +1,12 @@
-# 清稿 ClearScan
+# 正页 PageFix
 
-> 仓库地址：https://github.com/DWG0511/ClearScan　·　作者：[@DWG0511](https://github.com/DWG0511)
+> 仓库地址：https://github.com/DWG0511/PageFix　·　作者：[@DWG0511](https://github.com/DWG0511)
 
-自托管文档扫描工作台。一套服务，两端复用：**Windows 本机**双击启动，**飞牛 fnOS（NAS）** 用 Docker 常驻，手机浏览器直接拍照上传。
+一个电脑端的扫描工具，专门处理别人发来的照片。
 
-参考「布丁扫描」的核心链路实现，不依赖任何云端 OCR 与私有 SDK，全部处理在本机/NAS 完成。
+微信、QQ 里收到的合同、票据、病历随手拍，拖进去就自动找纸边、把歪的拉正、把阴影去掉，多页合成一份 PDF。文字识别在本机跑，断网也能用，出的 PDF 能搜能复制，表格直接导成 Excel。文件只存在自己的硬盘上，也支持飞牛 NAS 存档。
+
+> 不依赖任何云端 OCR 与私有 SDK，全部处理在本机 / NAS 完成。一套服务两端复用：Windows 双击启动，飞牛用应用包常驻，手机浏览器可直接拍照上传。
 
 ---
 
@@ -14,24 +16,24 @@
 
 | 平台 | 文件 | 用法 |
 |---|---|---|
-| Windows 10/11 x64 | `dist/ClearScan-1.0-Windows-x64.zip` | 解压到任意目录，双击 `ClearScan.exe`。内置 Python 与全部依赖，含 OCR 模型 |
-| 飞牛 fnOS（x86） | `dist/ClearScan-1.0.9-x86.fpk` | 见下方「安装步骤」 |
+| Windows 10/11 x64 | `dist/PageFix-1.0-Windows-x64.zip` | 解压到任意目录，双击 `PageFix.exe`。内置 Python 与全部依赖，含 OCR 模型 |
+| 飞牛 fnOS（x86） | `dist/PageFix-1.0.9-x86.fpk` | 见下方「安装步骤」 |
 
 Windows 版为便携式：数据存在 exe 同级的 `data/` 目录，删目录即彻底卸载，无注册表残留。启动后常驻系统托盘，右键可打开界面或退出。
 
 **飞牛 fpk 安装步骤**
 
 1. 飞牛桌面打开「应用中心」→ 右上角「设置」（齿轮）→「手动安装应用」
-2. 选择 `ClearScan-1.0.9-x86.fpk`
+2. 选择 `PageFix-1.0.9-x86.fpk`
 3. 弹出「未经验证应用安全提示」时点 **继续安装**（自编译包无官方签名，属正常提示）
 4. 若提示依赖变更（Python 3.12），确认即可；系统会自动启停依赖运行时
-5. 进度走完后桌面出现「清稿」图标
+5. 进度走完后桌面出现「正页」图标
 4. 点击图标在飞牛桌面窗口内打开；也可在同一网段的手机浏览器访问 `http://<飞牛IP>:8765` 直接拍照扫描
 
 安装前可先自检包是否完整：
 
 ```bash
-python packaging/verify_fpk.py dist/ClearScan-1.0.0-x86.fpk
+python packaging/verify_fpk.py dist/PageFix-1.0.0-x86.fpk
 ```
 
 fpk 版依赖飞牛官方运行时 `python312`（安装时由系统自动拉取），应用本体内置了全部 Linux 依赖（含 OCR 模型），安装后不需要联网即可运行 OCR。数据存放在应用数据目录，卸载不会自动删除扫描件。
@@ -40,7 +42,7 @@ fpk 版依赖飞牛官方运行时 `python312`（安装时由系统自动拉取�
 
 ## 一、能力对照
 
-| 能力 | 布丁扫描 | 清稿 ClearScan | 说明 |
+| 能力 | 布丁扫描 | 正页 PageFix | 说明 |
 |---|---|---|---|
 | 自动识别纸张边界 | ✅ | ✅ | 四路掩膜（Canny / 自适应阈值 / Sobel / 亮度投影）并行检测 + 几何评分择优 |
 | 透视矫正 | ✅ | ✅ | 四点透视变换，支持拖动四角与边中点微调 |
@@ -96,24 +98,24 @@ python -m venv .venv
 
 ### 前置条件
 
-飞牛已开启 Docker（应用中心安装「Docker」或「容器管理」），并准备一个存放数据的目录，例如 `/vol1/1000/docker/clearscan`。
+飞牛已开启 Docker（应用中心安装「Docker」或「容器管理」），并准备一个存放数据的目录，例如 `/vol1/1000/docker/pagefix`。
 
 ### 步骤
 
-1. 把本项目整个目录上传到飞牛，例如 `/vol1/1000/docker/clearscan`。
+1. 把本项目整个目录上传到飞牛，例如 `/vol1/1000/docker/pagefix`。
    可通过飞牛文件管理器的 SMB 共享直接拖入，或 SSH + `scp`。
 2. 修改 `docker-compose.yml` 中的卷映射，指向真实路径：
 
 ```yaml
     volumes:
-      - /vol1/1000/docker/clearscan/data:/data
+      - /vol1/1000/docker/pagefix/data:/data
 ```
 
 3. 在飞牛「Docker → 项目 → 新建项目」，选择该目录下的 `docker-compose.yml`，启动。
    或 SSH 执行：
 
 ```bash
-cd /vol1/1000/docker/clearscan
+cd /vol1/1000/docker/pagefix
 docker compose up -d --build
 ```
 
@@ -189,12 +191,12 @@ FastAPI（app/main.py）
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `CLEARSCAN_DATA` | `./data` | 数据目录 |
-| `CLEARSCAN_PORT` | `8765` | 监听端口 |
-| `CLEARSCAN_HOST` | `0.0.0.0` | 监听地址 |
-| `CLEARSCAN_MAX_UPLOAD_MB` | `40` | 单张图片上限 |
-| `CLEARSCAN_FULL_SIDE` | `4000` | 处理图最长边像素 |
-| `CLEARSCAN_FONT` | 自动探测 | 可搜索 PDF 使用的中文字体路径 |
+| `PAGEFIX_DATA` | `./data` | 数据目录 |
+| `PAGEFIX_PORT` | `8765` | 监听端口 |
+| `PAGEFIX_HOST` | `0.0.0.0` | 监听地址 |
+| `PAGEFIX_MAX_UPLOAD_MB` | `40` | 单张图片上限 |
+| `PAGEFIX_FULL_SIDE` | `4000` | 处理图最长边像素 |
+| `PAGEFIX_FONT` | 自动探测 | 可搜索 PDF 使用的中文字体路径 |
 
 ---
 
@@ -228,12 +230,12 @@ FastAPI（app/main.py）
 ```bat
 python -m pip install pyinstaller pystray pywin32
 python packaging/make_icon.py
-python -m PyInstaller --noconfirm --distpath dist/win --workpath _draft/pyi packaging/ClearScan.spec
+python -m PyInstaller --noconfirm --distpath dist/win --workpath _draft/pyi packaging/PageFix.spec
 ```
 
-产物 `dist/win/ClearScan/`，双击 `ClearScan.exe` 运行。要点：
+产物 `dist/win/PageFix/`，双击 `PageFix.exe` 运行。要点：
 
-- `packaging/ClearScan.spec` 会随包分发一份新版 `msvcp140.dll` —— 系统若停留在 VS2015 时代（msvcp140 14.00），onnxruntime 导入即崩溃，这是最常见的一类"OCR 用不了"。
+- `packaging/PageFix.spec` 会随包分发一份新版 `msvcp140.dll` —— 系统若停留在 VS2015 时代（msvcp140 14.00），onnxruntime 导入即崩溃，这是最常见的一类"OCR 用不了"。
 - 剔除了 OpenCV 的 ffmpeg 视频编解码库（40MB），本应用只做图片解码，不受影响。
 - onedir 而非 onefile：onefile 每次启动要解压约 320MB 到临时目录，冷启动 10 秒以上。
 
@@ -251,7 +253,7 @@ python -m pip download --only-binary=:all: \
 python packaging/build_fpk.py
 ```
 
-产物 `dist/ClearScan-1.0.9-x86.fpk`。包结构与官方契约一致：
+产物 `dist/PageFix-1.0.9-x86.fpk`。包结构与官方契约一致：
 
 ```
 manifest              appname/version/platform/service_port/install_dep_apps/checksum

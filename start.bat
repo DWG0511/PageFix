@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 echo ============================================
-echo   ClearScan - Document Scanning Workstation
+echo   PageFix - Document Scanning Workstation
 echo ============================================
 echo.
 

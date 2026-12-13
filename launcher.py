@@ -1,4 +1,4 @@
-"""清稿 ClearScan · Windows 桌面入口
+"""正页 PageFix · Windows 桌面入口
 
 双击后：单实例检查 → 启动本地服务 → 打开浏览器 → 托盘常驻。
 托盘菜单提供「打开界面」「打开数据目录」「退出」。
@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-APP_TITLE = "清稿 ClearScan"
+APP_TITLE = "正页 PageFix"
 DEFAULT_PORT = 8765
 
 
@@ -50,7 +50,7 @@ def setup_runtime() -> Path:
         except Exception:
             pass
 
-    os.environ.setdefault("CLEARSCAN_DATA", str(BASE / "data"))
+    os.environ.setdefault("PAGEFIX_DATA", str(BASE / "data"))
     return log_path
 
 
@@ -77,7 +77,7 @@ def port_available(port: int) -> bool:
             return False
 
 
-def is_clearscan(port: int) -> bool:
+def is_pagefix(port: int) -> bool:
     """探测该端口上是否已经是本应用在运行。"""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1.5) as r:
@@ -89,7 +89,7 @@ def is_clearscan(port: int) -> bool:
 
 def pick_port() -> int:
     for p in range(DEFAULT_PORT, DEFAULT_PORT + 20):
-        if is_clearscan(p):
+        if is_pagefix(p):
             return -p  # 负数表示已有实例
         if port_available(p):
             return p
@@ -135,7 +135,7 @@ def run_tray(port: int, server, icon_path: Path | None) -> None:
         icon.stop()
 
     icon = pystray.Icon(
-        "clearscan",
+        "pagefix",
         make_tray_image(),
         APP_TITLE,
         menu=pystray.Menu(
@@ -166,8 +166,8 @@ def main() -> int:
         from app import config
 
         config.PORT = port
-        os.environ["CLEARSCAN_PORT"] = str(port)
-        os.environ["CLEARSCAN_HOST"] = "127.0.0.1"
+        os.environ["PAGEFIX_PORT"] = str(port)
+        os.environ["PAGEFIX_HOST"] = "127.0.0.1"
 
         cfg = uvicorn.Config(
             "app.main:app",
@@ -193,7 +193,7 @@ def main() -> int:
     # 等待服务就绪再开浏览器
     ready = False
     for _ in range(60):
-        if is_clearscan(port):
+        if is_pagefix(port):
             ready = True
             break
         time.sleep(0.25)
@@ -205,7 +205,7 @@ def main() -> int:
     webbrowser.open(f"http://127.0.0.1:{port}")
     print(f"{APP_TITLE} 已启动：http://127.0.0.1:{port}")
 
-    if os.environ.get("CLEARSCAN_NO_TRAY") == "1":
+    if os.environ.get("PAGEFIX_NO_TRAY") == "1":
         try:
             while True:
                 time.sleep(3600)

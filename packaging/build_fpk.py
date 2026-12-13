@@ -34,16 +34,16 @@ APP_TGZ_DIR = ROOT / "_draft" / "fpk_build" / "app_tgz"
 SITEPKGS = ROOT / "_draft" / "fpk_build" / "sitepkgs"
 DIST = ROOT / "dist"
 
-APPNAME = "ClearScan"
-VERSION = "1.0.9"
-DISPLAY_NAME = "清稿"
+APPNAME = "PageFix"
+VERSION = "2.0.0"
+DISPLAY_NAME = "正页"
 PORT = 8765
 DATA_PATH = "${TRIM_PKGVAR}"
 
 MANIFEST = f"""appname         = {APPNAME}
 version         = {VERSION}
 display_name    = {DISPLAY_NAME}
-desc            = 文档扫描工作台。自动识别纸张边缘、透视矫正、7 种扫描滤镜、OCR 文字识别、表格转 Excel、证件 A4 拼版，支持多页合并导出可搜索 PDF。
+desc            = 处理微信、QQ 收到的合同票据病历照片：自动找纸边、拉正歪斜、去阴影，多页合成可搜索 PDF。本地 OCR 断网可用，表格可导 Excel，文件只存自己硬盘。
 source          = thirdparty
 platform        = x86
 maintainer      = DWG0511
@@ -61,8 +61,8 @@ changelog       = 首个版本：文档扫描、滤镜、OCR、表格识别、�
 
 PRIVILEGE = {
     "defaults": {"run-as": "package"},
-    "username": "clearscan",
-    "groupname": "clearscan",
+    "username": "pagefix",
+    "groupname": "pagefix",
 }
 
 UI_CONFIG = {
@@ -94,7 +94,7 @@ WIZARD_INSTALL = [
         "items": [
             {
                 "type": "tips",
-                "helpText": "清稿会占用端口 8765。安装完成后可从飞牛桌面图标打开，"
+                "helpText": "正页会占用端口 8765。安装完成后可从飞牛桌面图标打开，"
                             "也可在同一局域网用手机浏览器访问 http://<飞牛IP>:8765 直接拍照扫描。<br>"
                             "扫描件保存在应用数据目录，卸载不会自动删除。",
             }
@@ -116,7 +116,7 @@ WIZARD_UNINSTALL = [
 ]
 
 CMD_MAIN = r"""#!/bin/bash
-# 清稿 ClearScan 生命周期脚本
+# 正页 PageFix 生命周期脚本
 # start / stop / status；status 返回 0=运行中，3=未运行，1=错误
 
 export PATH=/var/apps/python312/target/bin:$PATH
@@ -175,9 +175,9 @@ start_app() {
   log_msg "using python=$PY"
   log_msg "starting on port ${PORT}"
   cd "$APP_DIR" || return 1
-  CLEARSCAN_DATA="$VAR_DIR" \
-  CLEARSCAN_PORT="$PORT" \
-  CLEARSCAN_HOST="0.0.0.0" \
+  PAGEFIX_DATA="$VAR_DIR" \
+  PAGEFIX_PORT="$PORT" \
+  PAGEFIX_HOST="0.0.0.0" \
   PYTHONPATH="${APP_DIR}:${APP_DIR}/site-packages" \
   PYTHONUNBUFFERED=1 \
     nohup "$PY" "${APP_DIR}/run.py" --no-browser >> "$LOG_FILE" 2>&1 &
@@ -204,7 +204,7 @@ PY
       fi
     fi
   done
-  echo "清稿启动失败，请查看 ${LOG_FILE}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+  echo "正页启动失败，请查看 ${LOG_FILE}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
   log_msg "start timeout"
   return 1
 }
@@ -252,7 +252,7 @@ CMD_INSTALL_INIT = r"""#!/bin/bash
 # 因此这里只记录环境信息到日志，供启动失败时排查。
 set +u
 
-APPDEST="${TRIM_APPDEST:-/tmp/clearscan_app}"
+APPDEST="${TRIM_APPDEST:-/tmp/pagefix_app}"
 VAR_DIR="${TRIM_PKGVAR:-${APPDEST}/var}"
 LOG="${VAR_DIR}/install.log"
 
@@ -290,7 +290,7 @@ exit 0
 CMD_INSTALL_CALLBACK = r"""#!/bin/bash
 # 安装后：初始化数据目录
 set +u
-VAR_DIR="${TRIM_PKGVAR:-/tmp/clearscan_var}"
+VAR_DIR="${TRIM_PKGVAR:-/tmp/pagefix_var}"
 mkdir -p "$VAR_DIR/docs" 2>/dev/null || true
 chmod -R u+rwX "$VAR_DIR" 2>/dev/null || true
 echo "installed at ${TRIM_APPDEST:-unknown} ver=${TRIM_APPVER:-?}" >> "$VAR_DIR/install.log" 2>/dev/null || true
@@ -318,7 +318,7 @@ exit 0
 
 CMD_UNINSTALL_CALLBACK = r"""#!/bin/bash
 # 卸载后：按系统策略决定是否保留数据卷，此处不主动删除用户扫描件
-echo "clearscan uninstalled, data kept in ${TRIM_PKGVAR}" >> "${TRIM_PKGVAR}/install.log" 2>/dev/null || true
+echo "pagefix uninstalled, data kept in ${TRIM_PKGVAR}" >> "${TRIM_PKGVAR}/install.log" 2>/dev/null || true
 exit 0
 """
 
@@ -357,7 +357,7 @@ CMD_UPGRADE_CALLBACK = r"""#!/bin/bash
 # 升级后：数据目录保持不动，由系统按 ctl_stop 决定是否启动
 set +u
 mkdir -p "${TRIM_PKGVAR}" 2>/dev/null || true
-echo "clearscan upgraded to ${TRIM_APPVER}" >> "${TRIM_PKGVAR}/install.log" 2>/dev/null || true
+echo "pagefix upgraded to ${TRIM_APPVER}" >> "${TRIM_PKGVAR}/install.log" 2>/dev/null || true
 exit 0
 """
 

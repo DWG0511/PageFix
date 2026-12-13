@@ -1,4 +1,4 @@
-# 清稿 ClearScan —— 容器镜像
+# 正页 PageFix —— 容器镜像
 # 适配飞牛 fnOS / 群晖 / 任意 x86_64 或 arm64 Docker 环境
 FROM python:3.11-slim
 
@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    CLEARSCAN_DATA=/data \
+    PAGEFIX_DATA=/data \
     TZ=Asia/Shanghai
 
 # libgomp1: onnxruntime 运行时依赖；中文字体: 可搜索 PDF 文本层

@@ -1,21 +1,21 @@
 services:
-  clearscan:
+  pagefix:
     build:
       context: .
       args:
         # 中国大陆网络建议改用镜像源，例如：
         # PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
         PIP_INDEX_URL: https://pypi.org/simple
-    image: clearscan:1.0
-    container_name: clearscan
+    image: pagefix:1.0
+    container_name: pagefix
     restart: unless-stopped
     ports:
       - "8765:8765"
     volumes:
-      # 左侧为飞牛上的实际路径，请按需修改，例如 /vol1/1000/docker/clearscan/data
+      # 左侧为飞牛上的实际路径，请按需修改，例如 /vol1/1000/docker/pagefix/data
       - ./data:/data
     environment:
       - TZ=Asia/Shanghai
-      - CLEARSCAN_DATA=/data
+      - PAGEFIX_DATA=/data
       # 单张图片上限（MB）
-      - CLEARSCAN_MAX_UPLOAD_MB=40
+      - PAGEFIX_MAX_UPLOAD_MB=40

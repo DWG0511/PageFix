@@ -19,7 +19,20 @@ def _default_data_dir() -> Path:
 
 
 # 数据目录：Docker 中挂载到 /data；Windows 便携版在 exe 同级 data
-DATA_DIR = Path(os.environ.get("CLEARSCAN_DATA", _default_data_dir())).resolve()
+def env(name: str, default: str = "") -> str:
+    """读取配置项。
+
+    优先 PAGEFIX_<name>；回退 CLEARSCAN_<name>，兼容品牌更名前部署的实例
+    （旧版把数据目录等写在 CLEARSCAN_* 里，升级后不应丢失配置）。
+    """
+    for prefix in ("PAGEFIX_", "CLEARSCAN_"):
+        v = os.environ.get(prefix + name)
+        if v not in (None, ""):
+            return v
+    return default
+
+
+DATA_DIR = Path(env("DATA", _default_data_dir())).resolve()
 DOCS_DIR = DATA_DIR / "docs"
 DB_PATH = DATA_DIR / "db.sqlite3"
 TMP_DIR = DATA_DIR / "tmp"
@@ -29,7 +42,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 
 # 字体：用于可搜索 PDF 的文本层与图像水印
 FONT_CANDIDATES = [
-    os.environ.get("CLEARSCAN_FONT", ""),
+    env("FONT", ""),
     "C:/Windows/Fonts/msyh.ttc",
     "C:/Windows/Fonts/simhei.ttf",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
@@ -38,12 +51,12 @@ FONT_CANDIDATES = [
     "/System/Library/Fonts/PingFang.ttc",
 ]
 
-MAX_UPLOAD_MB = int(os.environ.get("CLEARSCAN_MAX_UPLOAD_MB", "40"))
-PREVIEW_MAX_SIDE = int(os.environ.get("CLEARSCAN_PREVIEW_SIDE", "1500"))
-FULL_MAX_SIDE = int(os.environ.get("CLEARSCAN_FULL_SIDE", "4000"))
+MAX_UPLOAD_MB = int(env("MAX_UPLOAD_MB", "40"))
+PREVIEW_MAX_SIDE = int(env("PREVIEW_SIDE", "1500"))
+FULL_MAX_SIDE = int(env("FULL_SIDE", "4000"))
 
-HOST = os.environ.get("CLEARSCAN_HOST", "0.0.0.0")
-PORT = int(os.environ.get("CLEARSCAN_PORT", "8765"))
+HOST = env("HOST", "0.0.0.0")
+PORT = int(env("PORT", "8765"))
 
 FILTERS = [
     ("original", "原图"),

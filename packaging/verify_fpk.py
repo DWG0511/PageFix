@@ -1,7 +1,7 @@
 """校验 .fpk 是否符合 fnOS 应用包契约。
 
 在安装到飞牛之前先做静态检查，避免上传后才在应用中心报错。
-用法：python packaging/verify_fpk.py dist/ClearScan-1.0-x86.fpk
+用法：python packaging/verify_fpk.py dist/PageFix-1.0-x86.fpk
 """
 from __future__ import annotations
 
@@ -186,5 +186,5 @@ def main(fpk_path: Path) -> int:
 
 
 if __name__ == "__main__":
-    p = Path(sys.argv[1] if len(sys.argv) > 1 else "dist/ClearScan-1.0-x86.fpk")
+    p = Path(sys.argv[1] if len(sys.argv) > 1 else "dist/PageFix-1.0-x86.fpk")
     sys.exit(main(p))

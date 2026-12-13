@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# ClearScan 启动脚本（Linux / 飞牛 fnOS 非 Docker 场景）
+# PageFix 启动脚本（Linux / 飞牛 fnOS 非 Docker 场景）
 set -e
 cd "$(dirname "$0")"
 
@@ -11,5 +11,5 @@ if [ ! -x ".venv/bin/python" ]; then
   .venv/bin/pip install -r requirements.txt
 fi
 
-echo "启动 ClearScan ..."
+echo "启动 PageFix ..."
 exec .venv/bin/python run.py --no-browser
