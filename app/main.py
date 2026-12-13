@@ -35,7 +35,7 @@ from .imaging import (
 from .ocr.engine import OcrEngine, OcrUnavailable
 from .ocr.table import build_table, grid_to_markdown
 
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 APP_NAME = "清稿 ClearScan"
 
 app = FastAPI(title=APP_NAME, version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")

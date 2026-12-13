@@ -1,5 +1,7 @@
 # 清稿 ClearScan
 
+> 仓库地址：https://github.com/DWG0511/ClearScan　·　作者：[@DWG0511](https://github.com/DWG0511)
+
 自托管文档扫描工作台。一套服务，两端复用：**Windows 本机**双击启动，**飞牛 fnOS（NAS）** 用 Docker 常驻，手机浏览器直接拍照上传。
 
 参考「布丁扫描」的核心链路实现，不依赖任何云端 OCR 与私有 SDK，全部处理在本机/NAS 完成。
@@ -13,14 +15,14 @@
 | 平台 | 文件 | 用法 |
 |---|---|---|
 | Windows 10/11 x64 | `dist/ClearScan-1.0-Windows-x64.zip` | 解压到任意目录，双击 `ClearScan.exe`。内置 Python 与全部依赖，含 OCR 模型 |
-| 飞牛 fnOS（x86） | `dist/ClearScan-1.0.8-x86.fpk` | 见下方「安装步骤」 |
+| 飞牛 fnOS（x86） | `dist/ClearScan-1.0.9-x86.fpk` | 见下方「安装步骤」 |
 
 Windows 版为便携式：数据存在 exe 同级的 `data/` 目录，删目录即彻底卸载，无注册表残留。启动后常驻系统托盘，右键可打开界面或退出。
 
 **飞牛 fpk 安装步骤**
 
 1. 飞牛桌面打开「应用中心」→ 右上角「设置」（齿轮）→「手动安装应用」
-2. 选择 `ClearScan-1.0.8-x86.fpk`
+2. 选择 `ClearScan-1.0.9-x86.fpk`
 3. 弹出「未经验证应用安全提示」时点 **继续安装**（自编译包无官方签名，属正常提示）
 4. 若提示依赖变更（Python 3.12），确认即可；系统会自动启停依赖运行时
 5. 进度走完后桌面出现「清稿」图标
@@ -249,7 +251,7 @@ python -m pip download --only-binary=:all: \
 python packaging/build_fpk.py
 ```
 
-产物 `dist/ClearScan-1.0.8-x86.fpk`。包结构与官方契约一致：
+产物 `dist/ClearScan-1.0.9-x86.fpk`。包结构与官方契约一致：
 
 ```
 manifest              appname/version/platform/service_port/install_dep_apps/checksum
