@@ -1,0 +1,795 @@
+/* 清稿 ClearScan · 前端交互 */
+'use strict';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+const S = {
+  docId: null,
+  doc: null,
+  pages: [],
+  cur: 0,
+  cropOn: false,
+  busy: 0,
+  meta: null,
+  exportType: 'pdf',
+  exportMode: 'a4',
+  exportDpi: 200,
+};
+
+/* ---------------- 基础工具 ---------------- */
+function toast(msg, isErr = false) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (isErr ? ' err' : '');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.className = 'toast'; }, isErr ? 4200 : 2200);
+}
+
+function setBusy(on, text = '处理中…') {
+  const el = $('#busy');
+  if (on) {
+    S.busy++;
+    $('#busyText').textContent = text;
+    el.hidden = false;
+  } else {
+    S.busy = Math.max(0, S.busy - 1);
+    if (S.busy === 0) el.hidden = true;
+  }
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  const ct = res.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await res.json() : await res.text();
+  if (!res.ok) {
+    const msg = (data && data.error) || (typeof data === 'string' ? data : '') || `请求失败 (${res.status})`;
+    throw new Error(msg);
+  }
+  return data;
+}
+
+function fmtSize(bytes) {
+  if (!bytes) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let i = 0, n = bytes;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(n < 10 && i > 0 ? 1 : 0)} ${u[i]}`;
+}
+
+const curPage = () => S.pages[S.cur] || null;
+
+/* ---------------- 初始化 ---------------- */
+async function boot() {
+  try {
+    S.meta = await api('/api/meta');
+    renderFilters();
+    renderTemplates();
+    renderOcrStatus();
+  } catch (e) {
+    toast('无法连接服务端：' + e.message, true);
+  }
+  await restoreLast();
+  bindGlobal();
+}
+
+function renderOcrStatus() {
+  const el = $('#ocrStatus');
+  if (!el) return;
+  const ocr = S.meta?.ocr || {};
+  if (ocr.ready) {
+    el.className = 'ocr-status ready';
+    el.innerHTML = `<i class="dot"></i><span>本地引擎就绪 · ${ocr.backend || ''}</span>`;
+  } else {
+    el.className = 'ocr-status off';
+    el.innerHTML = `<i class="dot"></i><span title="${escapeHtml(ocr.error || '')}">OCR 引擎不可用 · 当前环境缺少 onnxruntime</span>`;
+  }
+}
+
+async function restoreLast() {
+  // 支持 ?doc=<id> 直接打开指定文档，便于分享链接
+  const fromUrl = new URLSearchParams(location.search).get('doc');
+  if (fromUrl) {
+    try {
+      await loadDoc(fromUrl);
+      return;
+    } catch (_) { /* 落到本地记录 */ }
+  }
+  const last = localStorage.getItem('cs:lastDoc');
+  if (last) {
+    try {
+      await loadDoc(last);
+      return;
+    } catch (_) { localStorage.removeItem('cs:lastDoc'); }
+  }
+  renderAll();
+}
+
+/* ---------------- 文档 ---------------- */
+async function createDoc(name) {
+  const d = await api('/api/documents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  S.docId = d.id;
+  S.pages = [];
+  S.cur = 0;
+  localStorage.setItem('cs:lastDoc', d.id);
+  $('#docTitle').value = d.name;
+  renderAll();
+  return d.id;
+}
+
+async function loadDoc(id) {
+  const d = await api('/api/documents/' + id);
+  S.docId = d.id;
+  S.doc = d;
+  S.pages = d.pages || [];
+  S.cur = Math.min(S.cur, Math.max(0, S.pages.length - 1));
+  localStorage.setItem('cs:lastDoc', d.id);
+  $('#docTitle').value = d.name;
+  renderAll();
+}
+
+function renderAll() {
+  renderThumbs();
+  renderStage();
+  renderMeta();
+}
+
+/* ---------------- 缩略图 ---------------- */
+function renderThumbs() {
+  const wrap = $('#thumbs');
+  $('#pageCount').textContent = S.pages.length;
+  wrap.innerHTML = '';
+  S.pages.forEach((p, i) => {
+    const el = document.createElement('div');
+    el.className = 'thumb' + (i === S.cur ? ' active' : '');
+    el.draggable = true;
+    el.dataset.i = i;
+    el.innerHTML = `
+      <img src="${p.thumb}?v=${p._v || 0}" alt="第 ${i + 1} 页" loading="lazy" />
+      <span class="tnum">${i + 1}</span>
+      <button class="tdel" title="删除">×</button>`;
+    el.addEventListener('click', (ev) => {
+      if (ev.target.classList.contains('tdel')) { deletePage(p.id); return; }
+      S.cur = i;
+      S.cropOn = false;
+      $('#chkCrop').checked = false;
+      renderAll();
+    });
+    el.addEventListener('dragstart', (ev) => {
+      ev.dataTransfer.setData('text/plain', String(i));
+      ev.dataTransfer.effectAllowed = 'move';
+      el.classList.add('dragging');
+    });
+    el.addEventListener('dragend', () => el.classList.remove('dragging'));
+    el.addEventListener('dragover', (ev) => { ev.preventDefault(); el.classList.add('drop-target'); });
+    el.addEventListener('dragleave', () => el.classList.remove('drop-target'));
+    el.addEventListener('drop', async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      el.classList.remove('drop-target');
+      const from = parseInt(ev.dataTransfer.getData('text/plain'), 10);
+      if (Number.isNaN(from) || from === i) return;
+      const arr = S.pages.slice();
+      const [moved] = arr.splice(from, 1);
+      arr.splice(i, 0, moved);
+      S.pages = arr;
+      S.cur = i;
+      renderAll();
+      try {
+        await api(`/api/documents/${S.docId}/reorder`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order: S.pages.map((x) => x.id) }),
+        });
+      } catch (e) { toast('排序保存失败：' + e.message, true); }
+    });
+    wrap.appendChild(el);
+  });
+}
+
+/* ---------------- 画布 ---------------- */
+function renderStage() {
+  const p = curPage();
+  const empty = $('#emptyState');
+  const wrapEl = $('#canvasWrap');
+  const img = $('#pageImg');
+
+  if (!p) {
+    empty.hidden = false;
+    wrapEl.hidden = true;
+    $('#navIdx').textContent = '0 / 0';
+    return;
+  }
+  empty.hidden = true;
+  wrapEl.hidden = false;
+
+  const src = S.cropOn ? (p.source || p.preview) : p.preview;
+  const v = p._v || 0;
+  img.src = `${src}?v=${v}`;
+  $('#navIdx').textContent = `${S.cur + 1} / ${S.pages.length}`;
+  $('#btnPrev').disabled = S.cur <= 0;
+  $('#btnNext').disabled = S.cur >= S.pages.length - 1;
+  $$('.filter').forEach((b) => b.classList.toggle('on', b.dataset.f === (p.filter || 'original')));
+
+  img.onload = () => { drawCrop(); renderMeta(); };
+  if (img.complete) { drawCrop(); renderMeta(); }
+  if (S.cropOn) drawCrop();
+  else $('#cropLayer').innerHTML = '';
+}
+
+function drawCrop() {
+  const layer = $('#cropLayer');
+  const img = $('#pageImg');
+  if (!S.cropOn) { layer.innerHTML = ''; layer.classList.remove('active'); return; }
+  const p = curPage();
+  if (!p || !p.corners) { layer.innerHTML = ''; return; }
+
+  const W = img.naturalWidth || 1;
+  const H = img.naturalHeight || 1;
+  layer.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  layer.classList.add('active');
+
+  const pts = p.corners.map(([x, y]) => [x * W, y * H]);
+  const poly = pts.map((p2) => p2.join(',')).join(' ');
+
+  layer.innerHTML = `
+    <defs>
+      <mask id="cutMask">
+        <rect x="0" y="0" width="${W}" height="${H}" fill="white"/>
+        <polygon points="${poly}" fill="black"/>
+      </mask>
+    </defs>
+    <rect class="shade" x="0" y="0" width="${W}" height="${H}" mask="url(#cutMask)"/>
+    <polygon class="edge" points="${poly}"/>
+    ${pts.map((p2, i) => `<circle class="handle" data-h="${i}" cx="${p2[0]}" cy="${p2[1]}" r="${Math.max(W, H) / 42}"/>`).join('')}
+    ${pts.map((p2, i) => {
+      const n = pts[(i + 1) % 4];
+      const mx = (p2[0] + n[0]) / 2, my = (p2[1] + n[1]) / 2;
+      return `<circle class="handle" data-e="${i}" cx="${mx}" cy="${my}" r="${Math.max(W, H) / 62}"/>`;
+    }).join('')}
+  `;
+  layer.onpointerdown = onCropDown;
+}
+
+let dragState = null;
+
+function onCropDown(ev) {
+  const t = ev.target;
+  if (!(t.classList && t.classList.contains('handle'))) return;
+  ev.preventDefault();
+  const img = $('#pageImg');
+  const rect = img.getBoundingClientRect();
+  dragState = {
+    kind: t.dataset.h !== undefined ? 'corner' : 'edge',
+    idx: parseInt(t.dataset.h ?? t.dataset.e, 10),
+    rect,
+  };
+  window.addEventListener('pointermove', onCropMove);
+  window.addEventListener('pointerup', onCropUp, { once: true });
+}
+
+function onCropMove(ev) {
+  if (!dragState) return;
+  const p = curPage();
+  if (!p) return;
+  const { rect, kind, idx } = dragState;
+  const nx = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+  const ny = Math.min(1, Math.max(0, (ev.clientY - rect.top) / rect.height));
+  const cs = p.corners.map((c) => c.slice());
+
+  if (kind === 'corner') {
+    cs[idx] = [nx, ny];
+  } else {
+    const a = idx, b = (idx + 1) % 4;
+    const dx = nx - (cs[a][0] + cs[b][0]) / 2;
+    const dy = ny - (cs[a][1] + cs[b][1]) / 2;
+    cs[a] = [clamp01(cs[a][0] + dx), clamp01(cs[a][1] + dy)];
+    cs[b] = [clamp01(cs[b][0] + dx), clamp01(cs[b][1] + dy)];
+  }
+  p.corners = cs;
+  drawCrop();
+}
+
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
+async function onCropUp() {
+  window.removeEventListener('pointermove', onCropMove);
+  const p = curPage();
+  if (!p || !p.corners) { dragState = null; return; }
+  dragState = null;
+  await saveCorners(p);
+}
+
+async function saveCorners(p) {
+  try {
+    setBusy(true, '重新裁切…');
+    const r = await api(`/api/pages/${p.id}/reprocess`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ corners: p.corners }),
+    });
+    p._v = (p._v || 0) + 1;
+    p.thumb = r.page.thumb;
+    renderThumbs();
+    // 保持裁剪视图，仅刷新底图
+    const img = $('#pageImg');
+    const src = S.cropOn ? p.source : p.preview;
+    img.src = `${src}?v=${p._v}`;
+  } catch (e) {
+    toast('裁切失败：' + e.message, true);
+  } finally {
+    setBusy(false);
+  }
+}
+
+/* ---------------- 上传 ---------------- */
+const IMG_RE = /\.(jpe?g|png|webp|bmp|gif|tiff?|heic|heif)$/i;
+
+async function uploadFiles(fileList) {
+  const files = [...fileList].filter((f) => f.type.startsWith('image/') || IMG_RE.test(f.name));
+  if (!files.length) { toast('未找到可导入的图片', true); return; }
+
+  if (!S.docId) await createDoc();
+  const batch = 3;
+  let ok = 0;
+  for (let i = 0; i < files.length; i += batch) {
+    const chunk = files.slice(i, i + batch);
+    const fd = new FormData();
+    chunk.forEach((f) => fd.append('files', f));
+    fd.append('filter_name', 'enhance');
+    fd.append('auto_detect', 'true');
+    try {
+      setBusy(true, `导入 ${i + 1}-${Math.min(i + batch, files.length)} / ${files.length}`);
+      const r = await api(`/api/documents/${S.docId}/pages`, { method: 'POST', body: fd });
+      ok += r.pages.length;
+      const fresh = await api('/api/documents/' + S.docId);
+      const keep = S.pages.length;
+      S.doc = fresh;
+      S.pages = fresh.pages;
+      if (r.pages.length) S.cur = Math.min(keep, S.pages.length - 1);
+      renderAll();
+    } catch (e) {
+      toast('导入失败：' + e.message, true);
+      break;
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (ok) toast(`已导入 ${ok} 页`);
+}
+
+/* ---------------- 页面操作 ---------------- */
+async function reprocess(patch, label = '应用滤镜…') {
+  const p = curPage();
+  if (!p) return;
+  try {
+    setBusy(true, label);
+    const r = await api(`/api/pages/${p.id}/reprocess`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    Object.assign(p, { rotation: r.page.rotation, filter: r.page.filter, corners: r.page.corners });
+    p._v = (p._v || 0) + 1;
+    p.thumb = r.page.thumb;
+    renderThumbs();
+    if (!S.cropOn) {
+      const img = $('#pageImg');
+      img.src = `${p.preview}?v=${p._v}`;
+    }
+    $('#metaSize').textContent = `${r.page.width} × ${r.page.height}`;
+    $$('.filter').forEach((b) => b.classList.toggle('on', b.dataset.f === p.filter));
+  } catch (e) {
+    toast('处理失败：' + e.message, true);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function deletePage(pageId) {
+  if (!confirm('删除这一页？')) return;
+  try {
+    await api('/api/pages/' + pageId, { method: 'DELETE' });
+    S.pages = S.pages.filter((p) => p.id !== pageId);
+    S.cur = Math.min(S.cur, Math.max(0, S.pages.length - 1));
+    renderAll();
+  } catch (e) { toast('删除失败：' + e.message, true); }
+}
+
+/* ---------------- 渲染控件 ---------------- */
+function renderFilters() {
+  const wrap = $('#filters');
+  wrap.innerHTML = '';
+  (S.meta?.filters || []).forEach((f) => {
+    const b = document.createElement('button');
+    b.className = 'filter';
+    b.dataset.f = f.key;
+    b.innerHTML = `<span class="swatch"></span><span>${f.label}</span>`;
+    b.addEventListener('click', () => reprocess({ filter: f.key }, '切换滤镜…'));
+    wrap.appendChild(b);
+  });
+}
+
+function renderTemplates() {
+  const wrap = $('#idTpl');
+  wrap.innerHTML = '';
+  (S.meta?.templates || []).forEach((t, i) => {
+    const b = document.createElement('button');
+    b.dataset.v = t.key;
+    b.textContent = t.label;
+    if (i === 0) b.classList.add('on');
+    b.addEventListener('click', () => {
+      $$('#idTpl button').forEach((x) => x.classList.remove('on'));
+      b.classList.add('on');
+    });
+    wrap.appendChild(b);
+  });
+}
+
+function renderMeta() {
+  const p = curPage();
+  const hasPage = !!p;
+  $('#btnDelPage').disabled = !hasPage;
+  $('#btnOcrPage').disabled = !hasPage;
+  $('#btnOcrAll').disabled = !S.pages.length;
+  $('#btnRotL').disabled = !hasPage;
+  $('#btnRotR').disabled = !hasPage;
+  $('#btnRedetect').disabled = !hasPage;
+  $('#chkCrop').disabled = !hasPage;
+  if (!p) {
+    $('#metaSize').textContent = '—';
+    $('#metaIdx').textContent = '—';
+    $('#ocrBox').hidden = true;
+    return;
+  }
+  const img = $('#pageImg');
+  $('#metaSize').textContent = img.naturalWidth ? `${img.naturalWidth} × ${img.naturalHeight}` : '—';
+  $('#metaIdx').textContent = `${S.cur + 1} / ${S.pages.length}`;
+  $('#ocrBox').hidden = !p._ocr;
+  if (p._ocr) {
+    $('#ocrStat').textContent = `${p._ocr.count} 行`;
+    $('#ocrText').textContent = p._ocr.text || '（未识别到文字）';
+  }
+}
+
+/* ---------------- 事件绑定 ---------------- */
+function bindGlobal() {
+  // 文件选择
+  $('#btnPick').addEventListener('click', () => $('#fileInput').click());
+  $('#btnAddPage').addEventListener('click', () => $('#fileInput').click());
+  $('#fileInput').addEventListener('change', async (e) => {
+    await uploadFiles(e.target.files);
+    e.target.value = '';
+  });
+  $('#btnCamera').addEventListener('click', () => $('#cameraInput').click());
+  $('#cameraInput').addEventListener('change', async (e) => {
+    await uploadFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  // 拖拽导入
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+    dragDepth++;
+    $('#dropOverlay').hidden = false;
+  });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) $('#dropOverlay').hidden = true;
+  });
+  window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+  window.addEventListener('drop', async (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    dragDepth = 0;
+    $('#dropOverlay').hidden = true;
+    await uploadFiles(e.dataTransfer.files);
+  });
+
+  // 粘贴
+  window.addEventListener('paste', async (e) => {
+    const items = [...(e.clipboardData?.items || [])].filter((i) => i.type.startsWith('image/'));
+    if (!items.length) return;
+    e.preventDefault();
+    const files = items.map((i) => i.getAsFile()).filter(Boolean);
+    await uploadFiles(files);
+  });
+
+  // 标题
+  $('#docTitle').addEventListener('change', async (e) => {
+    const name = e.target.value.trim() || '未命名扫描';
+    if (!S.docId) return;
+    try {
+      await api('/api/documents/' + S.docId, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      toast('已重命名');
+    } catch (err) { toast('重命名失败：' + err.message, true); }
+  });
+
+  // 翻页
+  $('#btnPrev').addEventListener('click', () => go(-1));
+  $('#btnNext').addEventListener('click', () => go(1));
+  const go = (d) => {
+    const n = S.cur + d;
+    if (n < 0 || n >= S.pages.length) return;
+    S.cur = n;
+    S.cropOn = $('#chkCrop').checked;
+    renderAll();
+  };
+
+  // 裁剪开关
+  $('#chkCrop').addEventListener('change', (e) => {
+    S.cropOn = e.target.checked;
+    if (S.cropOn && !curPage()?.corners) {
+      toast('本页没有检测到边界，可手动拖动四角');
+    }
+    renderStage();
+  });
+
+  // 旋转
+  $('#btnRotL').addEventListener('click', () => {
+    const p = curPage(); if (!p) return;
+    reprocess({ rotation: ((p.rotation || 0) + 270) % 360 }, '旋转…');
+  });
+  $('#btnRotR').addEventListener('click', () => {
+    const p = curPage(); if (!p) return;
+    reprocess({ rotation: ((p.rotation || 0) + 90) % 360 }, '旋转…');
+  });
+  $('#btnRedetect').addEventListener('click', async () => {
+    const p = curPage(); if (!p) return;
+    S.cropOn = true;
+    $('#chkCrop').checked = true;
+    // 交给服务端重新检测：临时重置为整图再触发检测
+    try {
+      setBusy(true, '检测边界…');
+      const res = await fetch(`/api/pages/${p.id}/redetect`, { method: 'POST' });
+      const r = await res.json();
+      if (!res.ok) throw new Error(r.error || '检测失败');
+      p.corners = r.page.corners;
+      p._v = (p._v || 0) + 1;
+      p.thumb = r.page.thumb;
+      renderAll();
+    } catch (e) {
+      toast('检测失败：' + e.message, true);
+    } finally { setBusy(false); }
+  });
+  $('#btnDelPage').addEventListener('click', () => {
+    const p = curPage(); if (p) deletePage(p.id);
+  });
+
+  // OCR
+  $('#btnOcrPage').addEventListener('click', ocrPage);
+  $('#btnOcrAll').addEventListener('click', ocrAll);
+  $('#btnCopyText').addEventListener('click', async () => {
+    const t = $('#ocrText').textContent;
+    try { await navigator.clipboard.writeText(t); toast('已复制'); }
+    catch { toast('复制失败，请手动选择文本', true); }
+  });
+
+  // 导出
+  $('#btnExport').addEventListener('click', openExport);
+  $('#btnDoExport').addEventListener('click', doExport);
+  $('#expType').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('#expType button').forEach((x) => x.classList.remove('on'));
+    b.classList.add('on');
+    S.exportType = b.dataset.v;
+    syncExportFields();
+  });
+  $('#expMode').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('#expMode button').forEach((x) => x.classList.remove('on'));
+    b.classList.add('on');
+    S.exportMode = b.dataset.v;
+  });
+  $('#expDpi').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('#expDpi button').forEach((x) => x.classList.remove('on'));
+    b.classList.add('on');
+    S.exportDpi = parseInt(b.dataset.v, 10);
+  });
+
+  // 文档库
+  $('#btnLibrary').addEventListener('click', openLibrary);
+  $('#btnNewDoc').addEventListener('click', async () => {
+    await createDoc();
+    closeModal($('#modalLibrary'));
+    toast('已新建文档');
+  });
+
+  // 证件
+  $('#btnIdcard').addEventListener('click', () => { openModal($('#modalIdcard')); });
+  $('#btnDoIdcard').addEventListener('click', doIdcard);
+
+  // 弹窗关闭
+  $$('[data-close]').forEach((b) => b.addEventListener('click', () => closeModal(b.closest('.modal'))));
+  $$('.modal').forEach((m) => m.addEventListener('click', (e) => { if (e.target === m) closeModal(m); }));
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') $$('.modal').forEach((m) => m.hidden || closeModal(m));
+    if (e.target.matches('input, textarea')) return;
+    if (e.key === 'ArrowLeft') { const b = $('#btnPrev'); if (!b.disabled) b.click(); }
+    if (e.key === 'ArrowRight') { const b = $('#btnNext'); if (!b.disabled) b.click(); }
+    if (e.key === 'Delete' && S.pages.length) { const p = curPage(); if (p) deletePage(p.id); }
+  });
+
+  // 移动端
+  $('#mbPick').addEventListener('click', () => $('#fileInput').click());
+  $('#mbFilter').addEventListener('click', () => {
+    $('#inspector').classList.toggle('open');
+    $('#pagesPanel').classList.remove('open');
+  });
+  $('#mbPages').addEventListener('click', () => {
+    $('#pagesPanel').classList.toggle('open');
+    $('#inspector').classList.remove('open');
+  });
+  $('#mbIdcard').addEventListener('click', () => { openModal($('#modalIdcard')); });
+}
+
+/* ---------------- OCR ---------------- */
+async function ocrPage() {
+  const p = curPage();
+  if (!p) { toast('请先导入页面', true); return; }
+  if (!S.meta?.ocr?.ready) { toast('OCR 引擎未就绪：' + (S.meta?.ocr?.error || '未安装'), true); return; }
+  try {
+    setBusy(true, '识别文字…');
+    const r = await api(`/api/pages/${p.id}/ocr`, { method: 'POST' });
+    p._ocr = { text: r.text, count: r.count, grid: r.grid };
+    renderMeta();
+    $('#ocrBox').hidden = false;
+    toast(`识别完成，共 ${r.count} 行`);
+  } catch (e) {
+    toast('识别失败：' + e.message, true);
+  } finally { setBusy(false); }
+}
+
+async function ocrAll() {
+  if (!S.pages.length) { toast('请先导入页面', true); return; }
+  if (!S.meta?.ocr?.ready) { toast('OCR 引擎未就绪：' + (S.meta?.ocr?.error || '未安装'), true); return; }
+  try {
+    setBusy(true, `识别 ${S.pages.length} 页…`);
+    const r = await api(`/api/documents/${S.docId}/ocr`, { method: 'POST' });
+    r.pages.forEach((x) => {
+      const p = S.pages.find((y) => y.id === x.page_id);
+      if (p) p._ocr = { text: x.text, count: x.count };
+    });
+    renderMeta();
+    toast('全部识别完成');
+  } catch (e) {
+    toast('识别失败：' + e.message, true);
+  } finally { setBusy(false); }
+}
+
+/* ---------------- 导出 ---------------- */
+function openExport() {
+  if (!S.pages.length) { toast('还没有可导出的页面', true); return; }
+  $('#exportResult').hidden = true;
+  syncExportFields();
+  openModal($('#modalExport'));
+}
+
+function syncExportFields() {
+  const t = S.exportType;
+  $('#fieldPdfMode').style.display = t === 'pdf' ? '' : 'none';
+  $('#fieldDpi').style.display = t === 'pdf' ? '' : 'none';
+  $('#chkSearchable').closest('.field').style.display = t === 'pdf' ? '' : 'none';
+  $('#inpGap').closest('.field').style.display = t === 'long' ? '' : 'none';
+}
+
+async function doExport() {
+  const btn = $('#btnDoExport');
+  btn.disabled = true;
+  const box = $('#exportResult');
+  box.hidden = false;
+  box.innerHTML = '正在生成，请稍候…';
+  try {
+    const payload = {
+      type: S.exportType,
+      mode: S.exportMode,
+      dpi: S.exportDpi,
+      searchable: $('#chkSearchable').checked,
+      watermark: $('#inpWatermark').value.trim(),
+      gap: parseInt($('#inpGap').value, 10) || 0,
+    };
+    const r = await api(`/api/documents/${S.docId}/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    box.innerHTML = `
+      <div>生成成功：<a href="${r.file}" download="${r.name}">${r.name}</a></div>
+      <div style="color:var(--muted);margin-top:4px">${fmtSize(r.size)}${r.pages ? ` · ${r.pages} 页` : ''}${r.text_layer ? ' · 含文字层' : ''}</div>`;
+    window.location.href = r.file;
+  } catch (e) {
+    box.innerHTML = `<span class="err">导出失败：${e.message}</span>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------------- 文档库 ---------------- */
+async function openLibrary() {
+  openModal($('#modalLibrary'));
+  const grid = $('#libGrid');
+  grid.innerHTML = '<div style="color:var(--muted);font-size:12px">加载中…</div>';
+  try {
+    const docs = await api('/api/documents');
+    grid.innerHTML = '';
+    $('#libEmpty').hidden = docs.length > 0;
+    docs.forEach((d) => {
+      const el = document.createElement('div');
+      el.className = 'lib-item' + (d.id === S.docId ? ' on' : '');
+      const date = new Date(d.updated_at * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+      el.innerHTML = `
+        <div class="lib-thumb ${d.thumb ? '' : 'empty-thumb'}">${d.thumb ? `<img src="${d.thumb}" loading="lazy">` : '空文档'}</div>
+        <div class="lib-meta">
+          <div class="lib-name">${escapeHtml(d.name)}</div>
+          <div class="lib-sub">${d.page_count} 页 · ${date}</div>
+        </div>
+        <button class="lib-del" title="删除">×</button>`;
+      el.addEventListener('click', async (ev) => {
+        if (ev.target.classList.contains('lib-del')) {
+          ev.stopPropagation();
+          if (!confirm(`删除文档「${d.name}」？此操作不可恢复。`)) return;
+          await api('/api/documents/' + d.id, { method: 'DELETE' });
+          if (d.id === S.docId) {
+            S.docId = null; S.pages = []; S.cur = 0;
+            localStorage.removeItem('cs:lastDoc');
+            $('#docTitle').value = '未命名扫描';
+            renderAll();
+          }
+          openLibrary();
+          return;
+        }
+        await loadDoc(d.id);
+        closeModal($('#modalLibrary'));
+      });
+      grid.appendChild(el);
+    });
+  } catch (e) {
+    grid.innerHTML = `<span class="err">加载失败：${e.message}</span>`;
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/* ---------------- 证件拼版 ---------------- */
+async function doIdcard() {
+  const input = $('#idFiles');
+  if (!input.files.length) { toast('请先选择证件照片', true); return; }
+  const btn = $('#btnDoIdcard');
+  btn.disabled = true;
+  const box = $('#idResult');
+  box.hidden = false;
+  box.textContent = '正在排版…';
+  try {
+    const fd = new FormData();
+    [...input.files].forEach((f) => fd.append('files', f));
+    const tpl = $('#idTpl button.on')?.dataset.v || 'idcard';
+    fd.append('template', tpl);
+    fd.append('fmt', $('#chkIdPdf').checked ? 'pdf' : 'jpg');
+    const r = await api('/api/idcard', { method: 'POST', body: fd });
+    box.innerHTML = `<div>生成成功：<a href="${r.file}" download="${r.name}">${r.name}</a></div>
+      <div style="color:var(--muted);margin-top:4px">${fmtSize(r.size)} · A4 300dpi</div>`;
+    window.location.href = r.file;
+  } catch (e) {
+    box.innerHTML = `<span class="err">生成失败：${e.message}</span>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------------- 弹窗 ---------------- */
+function openModal(m) { m.hidden = false; }
+function closeModal(m) { if (m) m.hidden = true; }
+
+boot();

@@ -1,0 +1,31 @@
+# 运行时数据
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# 草稿与测试产物（本地调试用，不入库）
+_draft/
+
+# 系统
+.DS_Store
+Thumbs.db
+*.log
+
+# 构建产物与依赖缓存（体积大，不入库）
+dist/
+build/
+packaging/fpk/wheels/
+packaging/fpk/_sitepkgs/
+logs/
+
+# 工作区内部数据（含设备信息，不入库）
+.workbuddy/

@@ -1,0 +1,293 @@
+# 清稿 ClearScan
+
+自托管文档扫描工作台。一套服务，两端复用：**Windows 本机**双击启动，**飞牛 fnOS（NAS）** 用 Docker 常驻，手机浏览器直接拍照上传。
+
+参考「布丁扫描」的核心链路实现，不依赖任何云端 OCR 与私有 SDK，全部处理在本机/NAS 完成。
+
+---
+
+## 零、现成安装包（推荐）
+
+已构建好两类分发物，无需任何环境准备：
+
+| 平台 | 文件 | 用法 |
+|---|---|---|
+| Windows 10/11 x64 | `dist/ClearScan-1.0-Windows-x64.zip` | 解压到任意目录，双击 `ClearScan.exe`。内置 Python 与全部依赖，含 OCR 模型 |
+| 飞牛 fnOS（x86） | `dist/ClearScan-1.0.8-x86.fpk` | 见下方「安装步骤」 |
+
+Windows 版为便携式：数据存在 exe 同级的 `data/` 目录，删目录即彻底卸载，无注册表残留。启动后常驻系统托盘，右键可打开界面或退出。
+
+**飞牛 fpk 安装步骤**
+
+1. 飞牛桌面打开「应用中心」→ 右上角「设置」（齿轮）→「手动安装应用」
+2. 选择 `ClearScan-1.0.8-x86.fpk`
+3. 弹出「未经验证应用安全提示」时点 **继续安装**（自编译包无官方签名，属正常提示）
+4. 若提示依赖变更（Python 3.12），确认即可；系统会自动启停依赖运行时
+5. 进度走完后桌面出现「清稿」图标
+4. 点击图标在飞牛桌面窗口内打开；也可在同一网段的手机浏览器访问 `http://<飞牛IP>:8765` 直接拍照扫描
+
+安装前可先自检包是否完整：
+
+```bash
+python packaging/verify_fpk.py dist/ClearScan-1.0.0-x86.fpk
+```
+
+fpk 版依赖飞牛官方运行时 `python312`（安装时由系统自动拉取），应用本体内置了全部 Linux 依赖（含 OCR 模型），安装后不需要联网即可运行 OCR。数据存放在应用数据目录，卸载不会自动删除扫描件。
+
+---
+
+## 一、能力对照
+
+| 能力 | 布丁扫描 | 清稿 ClearScan | 说明 |
+|---|---|---|---|
+| 自动识别纸张边界 | ✅ | ✅ | 四路掩膜（Canny / 自适应阈值 / Sobel / 亮度投影）并行检测 + 几何评分择优 |
+| 透视矫正 | ✅ | ✅ | 四点透视变换，支持拖动四角与边中点微调 |
+| 滤镜 | ✅ 十余种 | ✅ 7 种 | 原图 / 增强 / 黑白 / 灰度 / 去阴影 / 合同 / 清晰 |
+| 去阴影 | ✅ | ✅ | 低频光照估计 + 逐通道除法补偿 |
+| 黑白文档 | ✅ | ✅ | Sauvola 局部自适应二值化，低对比与阴影区不糊 |
+| 多页合并 PDF | ✅ | ✅ | A4 居中排版或原图尺寸，150/200/300 dpi 可选 |
+| 可搜索 PDF | ✅ | ✅ | OCR 结果写入不可见文字层，可用 Ctrl+F 检索、可复制 |
+| 文字识别 OCR | ☁️ 云端 | ✅ 本地 | RapidOCR（PP-OCRv4/v5 ONNX），纯 CPU，无需联网 |
+| 表格识别导出 Excel | ✅ | ✅ | 文本行聚类 + 列区间合并，输出 .xlsx |
+| 长图拼接 | ✅ | ✅ | 统一宽度纵向拼接，页间距可调 |
+| 证件拼版 | ✅ | ✅ | 身份证/护照/户口本/驾驶证/银行卡，A4 300dpi 直接打印 |
+| 水印 | ✅ | ✅ | 平铺斜向文字水印，导出时叠加 |
+| 文档库 | ✅ | ✅ | SQLite 索引 + 缩略图墙，支持重命名、删除 |
+| 云同步 | ✅ 商业云 | ⚠️ 替代方案 | 数据落在 NAS 卷上，由飞牛自身的同步/备份能力覆盖 |
+
+未实现：AI 擦除、拍照翻译、题目识别、漫画风滤镜。这些依赖专用模型，属于二期范畴。
+
+---
+
+## 二、Windows 部署（源码方式）
+
+### 方式 A：一键脚本（推荐）
+
+1. 安装 **Python 3.11 或 3.12**（[下载页](https://www.python.org/downloads/)），安装时勾选 **Add python.exe to PATH**。
+   > 不建议 3.13：onnxruntime 在部分 3.13 环境下会出现 DLL 加载失败。若只能用 3.13，扫描、滤镜、PDF 等全部功能仍可用，仅 OCR 会自动降级关闭。
+2. 双击 `start.bat`。
+   - 首次运行会自动创建 `.venv` 并安装依赖（约 3–8 分钟，取决于网速）。
+   - 之后每次启动约 2 秒。
+3. 浏览器自动打开 `http://127.0.0.1:8765`。
+
+首次启动后请在右侧「文字识别」区确认引擎状态：显示「本地引擎就绪」即可用 OCR；若显示黄色提示，说明当前 Python 环境下 onnxruntime 不可用，扫描与导出功能不受影响。
+
+### 方式 B：手动启动
+
+```bat
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python run.py
+```
+
+依赖安装慢时改用国内镜像：
+
+```bat
+.venv\Scripts\pip install -r requirements.txt -i https://repo.huaweicloud.com/repository/pypi/simple
+```
+
+局域网内其它设备（含手机）访问 `http://<本机IP>:8765` 即可，Windows 防火墙首次会弹窗，选择「允许专用网络」。
+
+---
+
+## 三、飞牛 fnOS 部署（Docker 方式）
+
+### 前置条件
+
+飞牛已开启 Docker（应用中心安装「Docker」或「容器管理」），并准备一个存放数据的目录，例如 `/vol1/1000/docker/clearscan`。
+
+### 步骤
+
+1. 把本项目整个目录上传到飞牛，例如 `/vol1/1000/docker/clearscan`。
+   可通过飞牛文件管理器的 SMB 共享直接拖入，或 SSH + `scp`。
+2. 修改 `docker-compose.yml` 中的卷映射，指向真实路径：
+
+```yaml
+    volumes:
+      - /vol1/1000/docker/clearscan/data:/data
+```
+
+3. 在飞牛「Docker → 项目 → 新建项目」，选择该目录下的 `docker-compose.yml`，启动。
+   或 SSH 执行：
+
+```bash
+cd /vol1/1000/docker/clearscan
+docker compose up -d --build
+```
+
+4. 访问 `http://<飞牛IP>:8765`。
+
+### 国内网络加速
+
+镜像构建需要从 PyPI 下载依赖。若拉取缓慢，编辑 `docker-compose.yml`：
+
+```yaml
+    build:
+      args:
+        PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+### 手机使用
+
+手机连同一局域网，浏览器打开 `http://<飞牛IP>:8765`：
+
+- 首页「用手机拍照」直接调起后置摄像头；
+- 底部工具条切换页面 / 滤镜 / 导出；
+- iOS Safari 可「添加到主屏幕」，获得接近原生 App 的体验。
+
+> 如需公网访问，建议通过飞牛的「远程访问」或反向代理 + HTTPS，不要直接把 8765 端口暴露到公网。
+
+---
+
+## 四、使用流程
+
+1. **导入**：拖拽图片到窗口、`Ctrl+V` 粘贴截图、或点击「选择图片」多选/整文件夹。
+2. **自动处理**：服务端检测纸张边界 → 透视矫正 → 应用「增强」滤镜。
+3. **微调**：右侧打开「显示裁剪框」，拖动四角或边中点；`左转/右转` 校正方向；切换滤镜实时预览。
+4. **排序**：左侧页面栏拖动缩略图调整顺序。
+5. **识别**（可选）：`识别本页` 或 `识别全部`，结果可一键复制；表格内容会还原成网格。
+6. **导出**：
+   - PDF：A4 居中或原尺寸，勾选「生成可搜索 PDF」需先完成 OCR；
+   - 图片 ZIP / 长图 / Excel / 纯文本；
+   - 可叠加水印文字。
+
+---
+
+## 五、技术架构
+
+```
+浏览器（HTML/CSS/JS，无框架，响应式）
+        │  REST / JSON + multipart
+        ▼
+FastAPI（app/main.py）
+  ├─ 图像处理  app/imaging/   检测 · 透视 · 滤镜（OpenCV）
+  ├─ OCR      app/ocr/        RapidOCR 引擎 · 表格结构还原
+  ├─ 导出     app/exporter/   PDF · ZIP · 长图 · Excel · 证件拼版
+  └─ 存储     app/storage.py  SQLite 元数据 + 文件目录
+        │
+        ▼
+   data/
+     db.sqlite3
+     docs/<文档ID>/pages/<页ID>/{source,full,preview,thumb}.jpg
+     docs/<文档ID>/exports/
+```
+
+设计取舍：
+
+- **一套 Web 应用而非两套客户端**：扫描类工具的主战场是「手机拍、电脑看」，浏览器天然跨端；避免 Windows 与 NAS 两套 UI 的维护成本翻倍。
+- **服务端处理图像**：NAS 上 CPU 富余，手机端无需装任何 App；同时保证同一页在任意设备上渲染一致。
+- **本地 OCR**：不依赖云端接口，隐私可控，断网可用；代价是首次构建需下载模型（约 15 MB，随 rapidocr 包分发）。
+- **SQLite 而非数据库服务**：单用户/小团队场景下零运维，备份就是拷贝目录。
+
+---
+
+## 六、配置项
+
+均为环境变量，Windows 可在 `start.bat` 前 `set`，Docker 在 compose 的 `environment` 中配置。
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `CLEARSCAN_DATA` | `./data` | 数据目录 |
+| `CLEARSCAN_PORT` | `8765` | 监听端口 |
+| `CLEARSCAN_HOST` | `0.0.0.0` | 监听地址 |
+| `CLEARSCAN_MAX_UPLOAD_MB` | `40` | 单张图片上限 |
+| `CLEARSCAN_FULL_SIDE` | `4000` | 处理图最长边像素 |
+| `CLEARSCAN_FONT` | 自动探测 | 可搜索 PDF 使用的中文字体路径 |
+
+---
+
+## 七、数据与备份
+
+所有数据在 `data/` 一个目录内：`db.sqlite3` 是索引，`docs/` 是图片与导出物。
+
+- 备份：直接复制 `data/` 目录。
+- 迁移：把 `data/` 放到新机器的同位置即可。
+- 清理：删除某个文档后其目录会同步删除；导出目录 `docs/<id>/exports/` 只增不减，可定期清理。
+
+---
+
+## 八、已知限制
+
+1. **OCR 依赖 onnxruntime**：极少数 Python 环境（如某些 3.13 便携版）无法加载 onnxruntime，此时 OCR 自动关闭并在界面提示，其余功能完全正常。Docker 镜像使用 Python 3.11 + 官方 wheel，不受影响。
+2. **HEIC 格式**：iPhone 直出的 HEIC 需 `pillow-heif` 支持，默认未安装；建议在手机端选择「兼容性最佳」或先转 JPG。
+3. **扫描件已裁切**：对本身已是纯白背景、无边缘的图片，检测会回退为整图，不影响导出。
+4. **大幅面倾斜**：倾斜超过约 45° 时四角排序可能出错，用「自动」重检或手动拖角可解决。
+5. **表格还原**：按物理位置归格，跨行合并单元格不做语义合并，内容不会丢失但需人工核对。
+6. **并发**：图像处理为 CPU 密集，单进程串行。
+7. **NAS 上的 OCR 耗时**：实测 N5105 单页约 9–10 秒（Windows 同图约 1.4 秒），瓶颈是低功耗 CPU 的浮点性能，非程序问题。批量识别多页时请预留时间。
+8. **可搜索 PDF**：飞牛等精简系统不带中文字体文件，程序会自动回退到 MuPDF 内置 CJK 字体，文字层仍可检索，每页仅增加约 12KB。
+
+---
+
+## 九、自行打包
+
+### Windows 可执行程序
+
+```bat
+python -m pip install pyinstaller pystray pywin32
+python packaging/make_icon.py
+python -m PyInstaller --noconfirm --distpath dist/win --workpath _draft/pyi packaging/ClearScan.spec
+```
+
+产物 `dist/win/ClearScan/`，双击 `ClearScan.exe` 运行。要点：
+
+- `packaging/ClearScan.spec` 会随包分发一份新版 `msvcp140.dll` —— 系统若停留在 VS2015 时代（msvcp140 14.00），onnxruntime 导入即崩溃，这是最常见的一类"OCR 用不了"。
+- 剔除了 OpenCV 的 ffmpeg 视频编解码库（40MB），本应用只做图片解码，不受影响。
+- onedir 而非 onefile：onefile 每次启动要解压约 320MB 到临时目录，冷启动 10 秒以上。
+
+### 飞牛 fpk 应用包
+
+```bash
+# 1) 下载 Linux 平台依赖（manylinux wheel）
+python -m pip download --only-binary=:all: \
+  --platform manylinux_2_28_x86_64 --platform manylinux_2_27_x86_64 \
+  --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64 \
+  --python-version 312 --implementation cp --abi cp312 \
+  -d packaging/fpk/wheels -r requirements.txt
+
+# 2) 构建
+python packaging/build_fpk.py
+```
+
+产物 `dist/ClearScan-1.0.8-x86.fpk`。包结构与官方契约一致：
+
+```
+manifest              appname/version/platform/service_port/install_dep_apps/checksum
+ICON.PNG  ICON_256.PNG
+app.tgz               应用代码 + 内置 site-packages + 桌面入口 ui/
+cmd/                  main(start/stop/status) + install_*/uninstall_*/config_*
+config/               privilege(package 用户) + resource
+wizard/               install / uninstall 提示
+```
+
+`manifest.checksum` 是 `app.tgz` 的 MD5，构建脚本自动计算。`cmd/main` 的 `status` 按契约返回 0（运行中）/ 3（未运行），并校验进程命令行防止 PID 复用误判。
+
+### 容器镜像（可选）
+
+`Dockerfile` 与 `docker-compose.yml` 保留，适合群晖等已有 Docker 的场景：
+
+```bash
+docker compose up -d --build
+```
+
+---
+
+## 十、目录结构
+
+```
+.
+├── app/
+│   ├── main.py              FastAPI 路由与流水线编排
+│   ├── config.py            配置
+│   ├── storage.py           SQLite + 文件管理
+│   ├── imaging/             检测 / 透视 / 滤镜
+│   ├── ocr/                 OCR 引擎 / 表格还原
+│   ├── exporter/            PDF / 图片 / Excel / 证件拼版
+│   └── web/                 前端（index.html / style.css / app.js）
+├── data/                    运行时数据（自动创建）
+├── run.py                   启动入口
+├── start.bat / start.sh     Windows / Linux 启动脚本
+├── Dockerfile
+├── docker-compose.yml
+└── requirements.txt
+```

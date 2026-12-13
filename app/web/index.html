@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#f2f4f7" />
+<title>清稿 ClearScan · 文档扫描工作台</title>
+<link rel="stylesheet" href="/style.css" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%232f6bff'/><path d='M28 30h32l14 14v26a4 4 0 0 1-4 4H28a4 4 0 0 1-4-4V34a4 4 0 0 1 4-4z' fill='white'/><path d='M58 30v16h16' fill='%23d6e2ff'/></svg>" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">
+      <svg viewBox="0 0 100 100" width="26" height="26"><rect width="100" height="100" rx="24" fill="#2f6bff"/><path d="M30 32h26l14 14v24a4 4 0 0 1-4 4H30a4 4 0 0 1-4-4V36a4 4 0 0 1 4-4z" fill="#fff"/><path d="M56 32v14h14" fill="#c9d9ff"/><path d="M36 58h28M36 66h20" stroke="#2f6bff" stroke-width="3" stroke-linecap="round"/></svg>
+    </span>
+    <div class="brand-text">清稿<span>ClearScan</span></div>
+  </div>
+
+  <input id="docTitle" class="doc-title" value="未命名扫描" spellcheck="false" aria-label="文档名称" />
+
+  <div class="top-actions">
+    <button class="btn ghost" id="btnLibrary" title="文档库">
+      <svg viewBox="0 0 24 24" width="17" height="17"><rect x="3.5" y="6.5" width="12" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7.5 3.5h9a3 3 0 0 1 3 3v11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M6.5 11h6M6.5 14.5h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span>文档库</span>
+    </button>
+    <button class="btn ghost" id="btnIdcard" title="证件拼版">
+      <svg viewBox="0 0 24 24" width="17" height="17"><path d="M3 6h18v12H3z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="8.5" cy="11" r="1.8" fill="currentColor"/><path d="M13 10h5M13 13.5h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      <span>证件</span>
+    </button>
+    <button class="btn primary" id="btnExport">
+      <svg viewBox="0 0 24 24" width="17" height="17"><path d="M12 3v11m0 0l-4-4m4 4l4-4M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>导出</span>
+    </button>
+  </div>
+</header>
+
+<main class="workspace">
+  <!-- 页面栏 -->
+  <aside class="panel pages-panel" id="pagesPanel">
+    <div class="panel-head">
+      <span>页面</span>
+      <span class="badge" id="pageCount">0</span>
+    </div>
+    <div class="thumbs" id="thumbs"></div>
+    <button class="add-page" id="btnAddPage">
+      <svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      添加页面
+    </button>
+    <p class="hint">拖拽图片到窗口任意位置即可导入</p>
+  </aside>
+
+  <!-- 画布 -->
+  <section class="stage" id="stage">
+    <div class="empty" id="emptyState">
+      <svg class="empty-art" viewBox="0 0 120 120" width="112" height="112">
+        <rect x="22" y="14" width="66" height="88" rx="6" fill="none" stroke="currentColor" stroke-width="2.2" opacity=".35"/>
+        <path d="M88 32l10 10-30 30-13 3 3-13z" fill="currentColor" opacity=".18"/>
+        <path d="M92 30l8 8-30 30-12 4 4-12z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" opacity=".6"/>
+        <path d="M34 40h34M34 52h26M34 64h30" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity=".25"/>
+      </svg>
+      <h2>导入图片开始扫描</h2>
+      <p>支持 JPG / PNG / HEIC 等格式，可多选或整文件夹拖入。<br/>服务端会自动识别纸张边界、矫正透视并增强画质。</p>
+      <div class="empty-actions">
+        <button class="btn primary" id="btnPick">
+          <svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 7h4l2-2h4l2 2h4v12H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+          选择图片
+        </button>
+        <button class="btn" id="btnCamera">
+          <svg viewBox="0 0 24 24" width="16" height="16"><rect x="3" y="6.5" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12.5" r="3.4" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+          用手机拍照
+        </button>
+      </div>
+    </div>
+
+    <div class="canvas-wrap" id="canvasWrap" hidden>
+      <div class="paper" id="paper">
+        <img id="pageImg" alt="页面预览" draggable="false" />
+        <svg class="croplayer" id="cropLayer" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+      <div class="page-nav">
+        <button class="nav-btn" id="btnPrev" title="上一页">‹</button>
+        <span class="nav-idx" id="navIdx">1 / 1</span>
+        <button class="nav-btn" id="btnNext" title="下一页">›</button>
+      </div>
+    </div>
+
+    <div class="busy" id="busy" hidden><div class="spinner"></div><span id="busyText">处理中…</span></div>
+  </section>
+
+  <!-- 检查器 -->
+  <aside class="panel inspector" id="inspector">
+    <div class="panel-head"><span>处理</span></div>
+
+    <div class="sect">
+      <div class="sect-title">
+        滤镜
+        <span class="sect-note" id="filterNote">滤镜会即时应用到全尺寸图</span>
+      </div>
+      <div class="filters" id="filters"></div>
+    </div>
+
+    <div class="sect">
+      <div class="sect-title">方向与裁剪</div>
+      <div class="btn-row">
+        <button class="btn small" id="btnRotL" title="逆时针 90°">
+          <svg viewBox="0 0 24 24" width="15" height="15"><path d="M9 5L5 9l4 4M5 9h9a5 5 0 0 1 0 10h-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          左转
+        </button>
+        <button class="btn small" id="btnRotR" title="顺时针 90°">
+          <svg viewBox="0 0 24 24" width="15" height="15"><path d="M15 5l4 4-4 4M19 9h-9a5 5 0 0 0 0 10h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          右转
+        </button>
+        <button class="btn small" id="btnRedetect" title="重新自动检测边界">
+          <svg viewBox="0 0 24 24" width="15" height="15"><path d="M4 9V4h5M20 15v5h-5M4 15v5h5M20 9V4h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          自动
+        </button>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="chkCrop" />
+        <span class="track"></span>
+        <span class="switch-label">显示裁剪框（拖动四角微调）</span>
+      </label>
+    </div>
+
+    <div class="sect">
+      <div class="sect-title">文字识别</div>
+      <div class="ocr-status" id="ocrStatus"><i class="dot"></i><span>检测引擎…</span></div>
+      <div class="btn-row">
+        <button class="btn small" id="btnOcrPage">识别本页</button>
+        <button class="btn small" id="btnOcrAll">识别全部</button>
+      </div>
+      <div id="ocrBox" class="ocr-box" hidden>
+        <div class="ocr-head">
+          <span id="ocrStat">—</span>
+          <button class="link" id="btnCopyText">复制文字</button>
+        </div>
+        <pre id="ocrText"></pre>
+      </div>
+    </div>
+
+    <div class="sect">
+      <div class="sect-title">页面信息</div>
+      <dl class="meta-list" id="pageMeta">
+        <dt>尺寸</dt><dd id="metaSize">—</dd>
+        <dt>序号</dt><dd id="metaIdx">—</dd>
+      </dl>
+      <button class="btn small danger" id="btnDelPage">删除本页</button>
+    </div>
+  </aside>
+</main>
+
+<!-- 移动端底部工具条 -->
+<nav class="mobile-bar">
+  <button id="mbPick"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>添加</span></button>
+  <button id="mbFilter"><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg><span>滤镜</span></button>
+  <button id="mbPages"><svg viewBox="0 0 24 24" width="20" height="20"><rect x="4" y="5" width="11" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M17 8h3v11H9" fill="none" stroke="currentColor" stroke-width="1.8"/></svg><span>页面</span></button>
+  <button id="mbIdcard"><svg viewBox="0 0 24 24" width="20" height="20"><rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="8.5" cy="11" r="1.7" fill="currentColor"/><path d="M13 10h5M13 13.5h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span>证件</span></button>
+</nav>
+
+<input type="file" id="fileInput" accept="image/*" multiple hidden />
+<input type="file" id="cameraInput" accept="image/*" capture="environment" hidden />
+
+<!-- 导出面板 -->
+<div class="modal" id="modalExport" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>导出文档</h3>
+      <button class="icon-btn" data-close>×</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label>格式</label>
+        <div class="segmented" id="expType">
+          <button data-v="pdf" class="on">PDF</button>
+          <button data-v="images">图片 ZIP</button>
+          <button data-v="long">长图</button>
+          <button data-v="excel">Excel</button>
+          <button data-v="text">纯文本</button>
+        </div>
+      </div>
+      <div class="field" id="fieldPdfMode">
+        <label>页面尺寸</label>
+        <div class="segmented" id="expMode">
+          <button data-v="a4" class="on">A4 居中（推荐）</button>
+          <button data-v="original">原图尺寸</button>
+        </div>
+      </div>
+      <div class="field" id="fieldDpi">
+        <label>输出精度</label>
+        <div class="segmented" id="expDpi">
+          <button data-v="150">150 dpi 省空间</button>
+          <button data-v="200" class="on">200 dpi 标准</button>
+          <button data-v="300">300 dpi 打印</button>
+        </div>
+      </div>
+      <div class="field">
+        <label class="row-label"><input type="checkbox" id="chkSearchable" /> 生成可搜索 PDF（需已 OCR）</label>
+      </div>
+      <div class="field">
+        <label>水印文字（可选）</label>
+        <input type="text" id="inpWatermark" placeholder="例如：仅供办理业务使用" />
+      </div>
+      <div class="field">
+        <label>长图页间距（像素）</label>
+        <input type="number" id="inpGap" value="0" min="0" max="120" />
+      </div>
+      <div class="export-result" id="exportResult" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" data-close>取消</button>
+      <button class="btn primary" id="btnDoExport">开始导出</button>
+    </div>
+  </div>
+</div>
+
+<!-- 文档库 -->
+<div class="modal" id="modalLibrary" hidden>
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <h3>文档库</h3>
+      <button class="icon-btn" data-close>×</button>
+    </div>
+    <div class="modal-body">
+      <div class="lib-grid" id="libGrid"></div>
+      <p class="empty-lib" id="libEmpty" hidden>还没有扫描文档，导入图片后会自动创建。</p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" data-close>关闭</button>
+      <button class="btn" id="btnNewDoc">新建空白文档</button>
+    </div>
+  </div>
+</div>
+
+<!-- 证件拼版 -->
+<div class="modal" id="modalIdcard" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>证件拼版（A4 · 300dpi）</h3>
+      <button class="icon-btn" data-close>×</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label>证件类型</label>
+        <div class="segmented" id="idTpl"></div>
+      </div>
+      <div class="field">
+        <label>上传证件照片（正反面可一次选 2 张，自动裁边）</label>
+        <input type="file" id="idFiles" accept="image/*" multiple />
+      </div>
+      <div class="field">
+        <label class="row-label"><input type="checkbox" id="chkIdPdf" /> 输出 PDF（否则为 JPG）</label>
+      </div>
+      <div class="export-result" id="idResult" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" data-close>取消</button>
+      <button class="btn primary" id="btnDoIdcard">生成 A4 排版</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<div class="drop-overlay" id="dropOverlay" hidden><div>松开以导入图片</div></div>
+
+<script src="/app.js"></script>
+</body>
+</html>
