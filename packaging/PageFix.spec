@@ -128,7 +128,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(ROOT / "assets" / "icon.ico"),
-    version=None,
+    version=str(ROOT / "packaging" / "version_info.txt"),
 )
 
 coll = COLLECT(
