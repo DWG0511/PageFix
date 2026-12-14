@@ -59,6 +59,25 @@ function fmtSize(bytes) {
 
 const curPage = () => S.pages[S.cur] || null;
 
+/* 给资源地址追加缓存版本号：服务端缩略图地址本身可能已带 ?v= */
+const vurl = (u, v) => (u ? u + (u.includes('?') ? '&' : '?') + 'v=' + (v || 0) : u);
+
+/* 服务端返回的 ocr 摘要 -> 界面用的 _ocr */
+const mapPages = (arr) => (arr || []).map((p) => ({
+  ...p,
+  _ocr: p.ocr ? { text: p.ocr.text, count: p.ocr.count } : null,
+}));
+
+function downloadFile(url, name) {
+  const a = document.createElement('a');
+  a.href = url;
+  if (name) a.download = name;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 /* ---------------- 初始化 ---------------- */
 async function boot() {
   try {
@@ -125,7 +144,7 @@ async function loadDoc(id) {
   const d = await api('/api/documents/' + id);
   S.docId = d.id;
   S.doc = d;
-  S.pages = d.pages || [];
+  S.pages = mapPages(d.pages);
   S.cur = Math.min(S.cur, Math.max(0, S.pages.length - 1));
   localStorage.setItem('cs:lastDoc', d.id);
   $('#docTitle').value = d.name;
@@ -149,7 +168,7 @@ function renderThumbs() {
     el.draggable = true;
     el.dataset.i = i;
     el.innerHTML = `
-      <img src="${p.thumb}?v=${p._v || 0}" alt="第 ${i + 1} 页" loading="lazy" />
+      <img src="${vurl(p.thumb, p._v)}" alt="第 ${i + 1} 页" loading="lazy" />
       <span class="tnum">${i + 1}</span>
       <button class="tdel" title="删除">×</button>`;
     el.addEventListener('click', (ev) => {
@@ -209,7 +228,7 @@ function renderStage() {
 
   const src = S.cropOn ? (p.source || p.preview) : p.preview;
   const v = p._v || 0;
-  img.src = `${src}?v=${v}`;
+  img.src = vurl(src, v);
   $('#navIdx').textContent = `${S.cur + 1} / ${S.pages.length}`;
   $('#btnPrev').disabled = S.cur <= 0;
   $('#btnNext').disabled = S.cur >= S.pages.length - 1;
@@ -221,83 +240,142 @@ function renderStage() {
   else $('#cropLayer').innerHTML = '';
 }
 
+let cropEls = null;
+
 function drawCrop() {
   const layer = $('#cropLayer');
   const img = $('#pageImg');
-  if (!S.cropOn) { layer.innerHTML = ''; layer.classList.remove('active'); return; }
+  if (!S.cropOn) { layer.innerHTML = ''; cropEls = null; layer.classList.remove('active'); return; }
   const p = curPage();
-  if (!p || !p.corners) { layer.innerHTML = ''; return; }
+  if (!p || !p.corners) { layer.innerHTML = ''; cropEls = null; return; }
 
   const W = img.naturalWidth || 1;
   const H = img.naturalHeight || 1;
+  const vb = `0 0 ${W} ${H}`;
+  // 只在尺寸变化时重建结构；拖动过程中只改坐标，节点不动，
+  // 否则每帧 innerHTML 都会把被抓取的节点删掉，指针捕获随之失效
+  if (!cropEls || layer.getAttribute('viewBox') !== vb) buildCrop(layer, W, H);
+  paintCrop(p.corners, W, H);
+}
+
+function buildCrop(layer, W, H) {
   layer.setAttribute('viewBox', `0 0 ${W} ${H}`);
   layer.classList.add('active');
-
-  const pts = p.corners.map(([x, y]) => [x * W, y * H]);
-  const poly = pts.map((p2) => p2.join(',')).join(' ');
-
+  const rCorner = Math.max(W, H) / 42;
+  const rEdge = Math.max(W, H) / 62;
+  const hitCorner = Math.max(W, H) / 20;
+  const hitEdge = Math.max(W, H) / 24;
+  const cornerG = [0, 1, 2, 3]
+    .map((i) => `<g class="handle-g" data-h="${i}"><circle class="hit" r="${hitCorner}"/><circle class="handle" r="${rCorner}"/></g>`)
+    .join('');
+  const edgeG = [0, 1, 2, 3]
+    .map((i) => `<g class="handle-g" data-e="${i}"><circle class="hit" r="${hitEdge}"/><circle class="handle edge" r="${rEdge}"/></g>`)
+    .join('');
   layer.innerHTML = `
     <defs>
       <mask id="cutMask">
         <rect x="0" y="0" width="${W}" height="${H}" fill="white"/>
-        <polygon points="${poly}" fill="black"/>
+        <polygon id="cutPoly" fill="black"/>
       </mask>
     </defs>
     <rect class="shade" x="0" y="0" width="${W}" height="${H}" mask="url(#cutMask)"/>
-    <polygon class="edge" points="${poly}"/>
-    ${pts.map((p2, i) => `<circle class="handle" data-h="${i}" cx="${p2[0]}" cy="${p2[1]}" r="${Math.max(W, H) / 42}"/>`).join('')}
-    ${pts.map((p2, i) => {
-      const n = pts[(i + 1) % 4];
-      const mx = (p2[0] + n[0]) / 2, my = (p2[1] + n[1]) / 2;
-      return `<circle class="handle" data-e="${i}" cx="${mx}" cy="${my}" r="${Math.max(W, H) / 62}"/>`;
-    }).join('')}
+    <polygon class="edge" id="edgePoly"/>
+    ${cornerG}
+    ${edgeG}
   `;
+  cropEls = {
+    poly: layer.querySelector('#edgePoly'),
+    maskPoly: layer.querySelector('#cutPoly'),
+    corners: [0, 1, 2, 3].map((i) => layer.querySelector(`[data-h="${i}"]`)),
+    edges: [0, 1, 2, 3].map((i) => layer.querySelector(`[data-e="${i}"]`)),
+  };
   layer.onpointerdown = onCropDown;
+}
+
+function paintCrop(corners, W, H) {
+  if (!cropEls) return;
+  const pts = corners.map(([x, y]) => [x * W, y * H]);
+  const poly = pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+  cropEls.poly.setAttribute('points', poly);
+  cropEls.maskPoly.setAttribute('points', poly);
+  pts.forEach((p, i) => {
+    cropEls.corners[i].setAttribute('transform', `translate(${p[0].toFixed(1)},${p[1].toFixed(1)})`);
+    const n = pts[(i + 1) % 4];
+    const mx = (p[0] + n[0]) / 2;
+    const my = (p[1] + n[1]) / 2;
+    cropEls.edges[i].setAttribute('transform', `translate(${mx.toFixed(1)},${my.toFixed(1)})`);
+  });
 }
 
 let dragState = null;
 
 function onCropDown(ev) {
-  const t = ev.target;
-  if (!(t.classList && t.classList.contains('handle'))) return;
+  const g = ev.target && ev.target.closest ? ev.target.closest('.handle-g') : null;
+  if (!g) return;
+  const p = curPage();
+  if (!p || !p.corners) return;
   ev.preventDefault();
   const img = $('#pageImg');
-  const rect = img.getBoundingClientRect();
   dragState = {
-    kind: t.dataset.h !== undefined ? 'corner' : 'edge',
-    idx: parseInt(t.dataset.h ?? t.dataset.e, 10),
-    rect,
+    kind: g.dataset.h !== undefined ? 'corner' : 'edge',
+    idx: parseInt(g.dataset.h ?? g.dataset.e, 10),
+    rect: img.getBoundingClientRect(),
+    x0: ev.clientX,
+    y0: ev.clientY,
+    start: p.corners.map((c) => c.slice()),
   };
-  window.addEventListener('pointermove', onCropMove);
-  window.addEventListener('pointerup', onCropUp, { once: true });
+  const layer = $('#cropLayer');
+  try { layer.setPointerCapture(ev.pointerId); } catch (e) { /* 老浏览器忽略 */ }
+  layer.addEventListener('pointermove', onCropMove);
+  layer.addEventListener('pointerup', onCropUp);
+  layer.addEventListener('pointercancel', onCropUp);
 }
 
 function onCropMove(ev) {
   if (!dragState) return;
   const p = curPage();
   if (!p) return;
-  const { rect, kind, idx } = dragState;
-  const nx = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
-  const ny = Math.min(1, Math.max(0, (ev.clientY - rect.top) / rect.height));
-  const cs = p.corners.map((c) => c.slice());
+  const { rect, kind, idx, x0, y0, start } = dragState;
+  const nx = clamp01((ev.clientX - rect.left) / rect.width);
+  const ny = clamp01((ev.clientY - rect.top) / rect.height);
+  // 位移统一按「相对起点」算，避免逐帧累加造成的漂移
+  const dx = (ev.clientX - x0) / rect.width;
+  const dy = (ev.clientY - y0) / rect.height;
+  const cs = start.map((c) => c.slice());
 
   if (kind === 'corner') {
     cs[idx] = [nx, ny];
   } else {
-    const a = idx, b = (idx + 1) % 4;
-    const dx = nx - (cs[a][0] + cs[b][0]) / 2;
-    const dy = ny - (cs[a][1] + cs[b][1]) / 2;
-    cs[a] = [clamp01(cs[a][0] + dx), clamp01(cs[a][1] + dy)];
-    cs[b] = [clamp01(cs[b][0] + dx), clamp01(cs[b][1] + dy)];
+    // 边中点：整条边沿自身法向平移，只改位置不改倾角
+    const a = idx;
+    const b = (idx + 1) % 4;
+    const ex = (start[b][0] - start[a][0]) * rect.width;
+    const ey = (start[b][1] - start[a][1]) * rect.height;
+    const len = Math.hypot(ex, ey) || 1;
+    const nvx = -ey / len;
+    const nvy = ex / len;
+    const moveX = dx * rect.width;
+    const moveY = dy * rect.height;
+    const along = moveX * nvx + moveY * nvy;
+    const ox = (nvx * along) / rect.width;
+    const oy = (nvy * along) / rect.height;
+    cs[a] = [clamp01(start[a][0] + ox), clamp01(start[a][1] + oy)];
+    cs[b] = [clamp01(start[b][0] + ox), clamp01(start[b][1] + oy)];
   }
   p.corners = cs;
-  drawCrop();
+  paintCrop(cs, $('#pageImg').naturalWidth || 1, $('#pageImg').naturalHeight || 1);
 }
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
-async function onCropUp() {
-  window.removeEventListener('pointermove', onCropMove);
+async function onCropUp(ev) {
+  const layer = $('#cropLayer');
+  if (dragState) {
+    try { layer.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+  }
+  layer.removeEventListener('pointermove', onCropMove);
+  layer.removeEventListener('pointerup', onCropUp);
+  layer.removeEventListener('pointercancel', onCropUp);
   const p = curPage();
   if (!p || !p.corners) { dragState = null; return; }
   dragState = null;
@@ -318,7 +396,7 @@ async function saveCorners(p) {
     // 保持裁剪视图，仅刷新底图
     const img = $('#pageImg');
     const src = S.cropOn ? p.source : p.preview;
-    img.src = `${src}?v=${p._v}`;
+    img.src = vurl(src, p._v);
   } catch (e) {
     toast('裁切失败：' + e.message, true);
   } finally {
@@ -327,11 +405,21 @@ async function saveCorners(p) {
 }
 
 /* ---------------- 上传 ---------------- */
-const IMG_RE = /\.(jpe?g|png|webp|bmp|gif|tiff?|heic|heif)$/i;
+const IMG_RE = /\.(jpe?g|png|webp|bmp|gif|tiff?)$/i;
+const HEIC_RE = /\.(heic|heif)$/i;
 
 async function uploadFiles(fileList) {
-  const files = [...fileList].filter((f) => f.type.startsWith('image/') || IMG_RE.test(f.name));
-  if (!files.length) { toast('未找到可导入的图片', true); return; }
+  const picked = [...fileList].filter((f) => f.type.startsWith('image/') || IMG_RE.test(f.name) || HEIC_RE.test(f.name));
+  const heic = picked.filter((f) => HEIC_RE.test(f.name));
+  const files = picked.filter((f) => !HEIC_RE.test(f.name));
+  // 后端没有 pillow-heif，HEIC 解不了，提前说清楚，别让用户等一轮才看到“格式不支持”
+  if (heic.length) {
+    toast(`${heic.length} 张 HEIC/HEIF 无法直接读取：请用手机相机「兼容性最佳」拍摄，或先转成 JPG`, true);
+  }
+  if (!files.length) {
+    if (!heic.length) toast('未找到可导入的图片', true);
+    return;
+  }
 
   if (!S.docId) await createDoc();
   const batch = 3;
@@ -349,7 +437,7 @@ async function uploadFiles(fileList) {
       const fresh = await api('/api/documents/' + S.docId);
       const keep = S.pages.length;
       S.doc = fresh;
-      S.pages = fresh.pages;
+      S.pages = mapPages(fresh.pages);
       if (r.pages.length) S.cur = Math.min(keep, S.pages.length - 1);
       renderAll();
     } catch (e) {
@@ -379,7 +467,7 @@ async function reprocess(patch, label = '应用滤镜…') {
     renderThumbs();
     if (!S.cropOn) {
       const img = $('#pageImg');
-      img.src = `${p.preview}?v=${p._v}`;
+      img.src = vurl(p.preview, p._v);
     }
     $('#metaSize').textContent = `${r.page.width} × ${r.page.height}`;
     $$('.filter').forEach((b) => b.classList.toggle('on', b.dataset.f === p.filter));
@@ -617,7 +705,10 @@ function bindGlobal() {
     if (e.target.matches('input, textarea')) return;
     if (e.key === 'ArrowLeft') { const b = $('#btnPrev'); if (!b.disabled) b.click(); }
     if (e.key === 'ArrowRight') { const b = $('#btnNext'); if (!b.disabled) b.click(); }
-    if (e.key === 'Delete' && S.pages.length) { const p = curPage(); if (p) deletePage(p.id); }
+    if (e.key === 'Delete' && S.pages.length && !$$('.modal').some((m) => !m.hidden)) {
+      const p = curPage();
+      if (p) deletePage(p.id);
+    }
   });
 
   // 移动端
@@ -706,7 +797,7 @@ async function doExport() {
     box.innerHTML = `
       <div>生成成功：<a href="${r.file}" download="${r.name}">${r.name}</a></div>
       <div style="color:var(--muted);margin-top:4px">${fmtSize(r.size)}${r.pages ? ` · ${r.pages} 页` : ''}${r.text_layer ? ' · 含文字层' : ''}</div>`;
-    window.location.href = r.file;
+    downloadFile(r.file, r.name);
   } catch (e) {
     box.innerHTML = `<span class="err">导出失败：${e.message}</span>`;
   } finally {
@@ -780,7 +871,7 @@ async function doIdcard() {
     const r = await api('/api/idcard', { method: 'POST', body: fd });
     box.innerHTML = `<div>生成成功：<a href="${r.file}" download="${r.name}">${r.name}</a></div>
       <div style="color:var(--muted);margin-top:4px">${fmtSize(r.size)} · A4 300dpi</div>`;
-    window.location.href = r.file;
+    downloadFile(r.file, r.name);
   } catch (e) {
     box.innerHTML = `<span class="err">生成失败：${e.message}</span>`;
   } finally {

@@ -35,7 +35,7 @@ SITEPKGS = ROOT / "_draft" / "fpk_build" / "sitepkgs"
 DIST = ROOT / "dist"
 
 APPNAME = "PageFix"
-VERSION = "2.0.0"
+VERSION = "2.0.3"
 DISPLAY_NAME = "正页"
 PORT = 8765
 DATA_PATH = "${TRIM_PKGVAR}"
@@ -71,7 +71,7 @@ UI_CONFIG = {
             "title": DISPLAY_NAME,
             "desc": "文档扫描工作台",
             "icon": "images/{0}.png",
-            "type": "iframe",
+            "type": "url",
             "protocol": "http",
             "port": str(PORT),
             "url": "/",
@@ -126,6 +126,8 @@ VAR_DIR="${TRIM_PKGVAR}"
 LOG_FILE="${VAR_DIR}/app.log"
 PID_FILE="${VAR_DIR}/app.pid"
 PORT="${TRIM_SERVICE_PORT:-__PORT__}"
+# 默认双栈：域名只有 AAAA 记录时也能进来
+HOST_PREF="${PAGEFIX_HOST:-::}"
 
 log_msg() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
@@ -144,11 +146,74 @@ read_pid() {
 is_running() {
   local p
   p="$(read_pid)" || return 1
-  # 同时校验命令行，防止 PID 复用导致误判
   if pid_alive "$p" && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "run.py"; then
     return 0
   fi
   rm -f "$PID_FILE"
+  return 1
+}
+
+# site-packages 是按 CPython 3.12 编的（*.cpython-312-*.so），
+# 旧脚本把裸 python3 排在前面，系统若是 3.11 就会导入失败
+pick_python() {
+  local c
+  for c in /var/apps/python312/target/bin/python3 \
+           /var/apps/python312/target/bin/python \
+           python3.12 python3.13 python3; do
+    if command -v "$c" >/dev/null 2>&1; then
+      # 版本够不够、能不能真的加载随包的 cp312 扩展，都要试过才算
+      if "$c" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 10) else 1)' 2>/dev/null \
+         && PYTHONPATH="${APP_DIR}:${APP_DIR}/site-packages" \
+            "$c" -c 'import PIL, uvicorn, fastapi' >/dev/null 2>&1; then
+        command -v "$c"
+        return 0
+      fi
+      log_msg "skip $c: $("$c" -V 2>&1)"
+    fi
+  done
+  return 1
+}
+
+port_ready() {
+  local py="$1"
+  "$py" - "$PORT" <<'PY' 2>/dev/null
+import socket, sys
+port = int(sys.argv[1])
+for host, family in (("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)):
+    s = socket.socket(family, socket.SOCK_STREAM)
+    s.settimeout(1)
+    try:
+        s.connect((host, port))
+        sys.exit(0)
+    except Exception:
+        pass
+    finally:
+        s.close()
+sys.exit(1)
+PY
+}
+
+launch() {
+  local py="$1" host="$2"
+  log_msg "using python=$py host=$host port=$PORT"
+  cd "$APP_DIR" || return 1
+  PAGEFIX_DATA="$VAR_DIR" \
+  PAGEFIX_PORT="$PORT" \
+  PAGEFIX_HOST="$host" \
+  PYTHONPATH="${APP_DIR}:${APP_DIR}/site-packages" \
+  PYTHONUNBUFFERED=1 \
+    nohup "$py" "${APP_DIR}/run.py" --no-browser >> "$LOG_FILE" 2>&1 &
+  echo "$!" > "$PID_FILE"
+}
+
+wait_ready() {
+  local py="$1" i
+  for i in $(seq 1 40); do
+    sleep 0.5
+    if is_running && port_ready "$py"; then
+      return 0
+    fi
+  done
   return 1
 }
 
@@ -158,52 +223,31 @@ start_app() {
     return 0
   fi
   mkdir -p "$VAR_DIR"
-  # 运行时路径在不同设备上可能不同，逐个候选查找
-  local PY=""
-  local c
-  for c in python3 python3.12 python3.13 \
-           /var/apps/python312/target/bin/python3 \
-           /var/apps/python312/target/bin/python \
-           /usr/local/bin/python3 /usr/bin/python3; do
-    if command -v "$c" >/dev/null 2>&1; then PY="$(command -v "$c")"; break; fi
-  done
+
+  local PY
+  PY="$(pick_python)" || PY=""
   if [ -z "$PY" ]; then
-    log_msg "ERROR: 未找到 python3，无法启动"
-    echo "未找到 Python 运行时（python312），请先在应用中心安装。" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+    log_msg "ERROR: 未找到可用的 python3.12 运行时"
+    echo "未找到 Python 3.12 运行时，请在应用中心安装 python312 后重试。" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
     return 1
   fi
-  log_msg "using python=$PY"
-  log_msg "starting on port ${PORT}"
-  cd "$APP_DIR" || return 1
-  PAGEFIX_DATA="$VAR_DIR" \
-  PAGEFIX_PORT="$PORT" \
-  PAGEFIX_HOST="0.0.0.0" \
-  PYTHONPATH="${APP_DIR}:${APP_DIR}/site-packages" \
-  PYTHONUNBUFFERED=1 \
-    nohup "$PY" "${APP_DIR}/run.py" --no-browser >> "$LOG_FILE" 2>&1 &
-  echo "$!" > "$PID_FILE"
 
-  local i
-  for i in $(seq 1 30); do
-    sleep 0.5
-    if is_running; then
-      # 再等端口可连
-      if "$PY" - "$PORT" <<'PY' 2>/dev/null
-import socket, sys
-s = socket.socket()
-s.settimeout(1)
-try:
-    s.connect(("127.0.0.1", int(sys.argv[1])))
-    sys.exit(0)
-except Exception:
-    sys.exit(1)
-PY
-      then
-        log_msg "started pid=$(read_pid)"
-        return 0
-      fi
+  # 先按首选地址起（默认 :: 双栈）；内核若禁了双栈，再退回 0.0.0.0
+  local hosts="$HOST_PREF" h
+  [ "$HOST_PREF" = "0.0.0.0" ] || hosts="$HOST_PREF 0.0.0.0"
+  for h in $hosts; do
+    launch "$PY" "$h"
+    if wait_ready "$PY"; then
+      log_msg "started pid=$(read_pid) on ${h}:${PORT}"
+      return 0
     fi
+    log_msg "bind ${h}:${PORT} failed, retry"
+    kill -TERM "$(read_pid)" 2>/dev/null || true
+    sleep 1
+    kill -KILL "$(read_pid)" 2>/dev/null || true
+    rm -f "$PID_FILE"
   done
+
   echo "正页启动失败，请查看 ${LOG_FILE}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
   log_msg "start timeout"
   return 1
@@ -328,8 +372,12 @@ exit 0
 
 CMD_CONFIG_CALLBACK = r"""#!/bin/bash
 # 配置变更后重启服务使新端口生效
-"${TRIM_APPDEST}/../cmd/main" stop >/dev/null 2>&1 || true
-"${TRIM_APPDEST}/../cmd/main" start >/dev/null 2>&1 || true
+# cmd/ 在包内的位置随安装器版本略有差异，先按脚本自身目录找，再退回旧写法
+HERE="$(cd "$(dirname "$0")" && pwd)"
+MAIN="${HERE}/main"
+[ -x "$MAIN" ] || MAIN="${TRIM_APPDEST}/../cmd/main"
+"$MAIN" stop >/dev/null 2>&1 || true
+"$MAIN" start >/dev/null 2>&1 || true
 exit 0
 """
 

@@ -87,13 +87,40 @@ def is_pagefix(port: int) -> bool:
         return False
 
 
+def _lan_ip() -> str:
+    """取本机局域网 IP（用于提示手机访问地址）。"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+
+
 def pick_port() -> int:
-    for p in range(DEFAULT_PORT, DEFAULT_PORT + 20):
+    """选端口：优先 PAGEFIX_PORT 指定的起始端口，最多向后试 20 个。
+
+    返回负数表示该端口上已经有本应用在跑（直接唤起界面即可）。
+    """
+    start = DEFAULT_PORT
+    raw = os.environ.get("PAGEFIX_PORT") or os.environ.get("CLEARSCAN_PORT") or ""
+    if raw.strip():
+        try:
+            start = int(raw.strip())
+        except ValueError:
+            start = DEFAULT_PORT
+    ports = list(range(start, start + 20))
+
+    # 先整体扫一遍“是不是已经有一个自己在跑”，再找空端口。
+    # 旧版边扫边判断，旧实例若落在 8766，双击会再起一个 8765 实例，
+    # 两个进程共享同一个 data 目录。
+    for p in ports:
         if is_pagefix(p):
-            return -p  # 负数表示已有实例
+            return -p
+    for p in ports:
         if port_available(p):
             return p
-    raise RuntimeError("8765-8784 端口均被占用，请关闭占用程序后重试")
+    raise RuntimeError(f"{ports[0]}-{ports[-1]} 端口均被占用，请关闭占用程序后重试")
 
 
 # ---------------------------------------------------------------- 托盘
@@ -101,15 +128,19 @@ def pick_port() -> int:
 def make_tray_image():
     from PIL import Image
 
-    for name in ("icon.png", "app/web/icon.png"):
-        p = Path(getattr(sys, "_MEIPASS", BASE)) / "assets" / name
+    base = Path(getattr(sys, "_MEIPASS", BASE))
+    for p in (
+        base / "assets" / "icon.png",
+        base / "assets" / "icon_256.png",
+        BASE / "assets" / "icon.png",
+    ):
         if p.exists():
             return Image.open(p).convert("RGBA")
     # 兜底：纯色方块
     return Image.new("RGBA", (64, 64), (47, 107, 255, 255))
 
 
-def run_tray(port: int, server, icon_path: Path | None) -> None:
+def run_tray(port: int, server, icon_path: Path | None = None) -> None:
     """托盘主循环（主线程）。返回即代表用户选择退出。"""
     try:
         import pystray
@@ -165,13 +196,16 @@ def main() -> int:
 
         from app import config
 
+        # 默认只听本机；确实要用手机访问时，设 PAGEFIX_HOST=0.0.0.0 再启动
+        host = (os.environ.get("PAGEFIX_HOST") or "127.0.0.1").strip() or "127.0.0.1"
         config.PORT = port
+        config.HOST = host
         os.environ["PAGEFIX_PORT"] = str(port)
-        os.environ["PAGEFIX_HOST"] = "127.0.0.1"
+        os.environ["PAGEFIX_HOST"] = host
 
         cfg = uvicorn.Config(
             "app.main:app",
-            host="127.0.0.1",
+            host=host,
             port=port,
             log_level="info",
             access_log=False,
@@ -203,7 +237,9 @@ def main() -> int:
         return 1
 
     webbrowser.open(f"http://127.0.0.1:{port}")
-    print(f"{APP_TITLE} 已启动：http://127.0.0.1:{port}")
+    print(f"{APP_TITLE} 已启动：http://127.0.0.1:{port}（监听 {host}:{port}）")
+    if host not in ("127.0.0.1", "localhost"):
+        print(f"局域网访问：http://{_lan_ip()}:{port}")
 
     if os.environ.get("PAGEFIX_NO_TRAY") == "1":
         try:

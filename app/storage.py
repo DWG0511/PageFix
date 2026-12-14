@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -54,8 +55,19 @@ def init() -> None:
         conn()
 
 
+_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
 def new_id() -> str:
     return uuid.uuid4().hex[:16]
+
+
+def is_valid_id(value: str | None) -> bool:
+    """文档/页面 ID 一律是 uuid4 前 16 位十六进制。
+
+    校验后再拼路径，避免 `..` 之类的路径片段被带进 rmtree / 目录拼接。
+    """
+    return bool(value) and bool(_ID_RE.match(value))
 
 
 def now() -> float:
@@ -84,19 +96,20 @@ def list_docs() -> list[dict]:
     out = []
     for r in rows:
         d = dict(r)
-        first = page_first_thumb(d["id"])
-        d["thumb"] = first
+        d["thumb"] = page_first_thumb(d["id"], d["updated_at"])
         out.append(d)
     return out
 
 
-def get_doc(doc_id: str) -> dict | None:
+def get_doc(doc_id: str, with_ocr: bool = False) -> dict | None:
+    if not is_valid_id(doc_id):
+        return None
     with _lock:
         r = conn().execute("SELECT * FROM docs WHERE id=?", (doc_id,)).fetchone()
     if not r:
         return None
     d = dict(r)
-    d["pages"] = list_pages(doc_id)
+    d["pages"] = list_pages(doc_id, with_ocr=with_ocr)
     d["page_count"] = len(d["pages"])
     return d
 
@@ -108,6 +121,8 @@ def rename_doc(doc_id: str, name: str) -> None:
 
 
 def delete_doc(doc_id: str) -> None:
+    if not is_valid_id(doc_id):
+        return
     with _lock:
         conn().execute("DELETE FROM pages WHERE doc_id=?", (doc_id,))
         conn().execute("DELETE FROM docs WHERE id=?", (doc_id,))
@@ -147,15 +162,22 @@ def add_page(doc_id: str, src_bytes: bytes, corners: list[list[float]] | None, f
     return {"id": pid, "doc_id": doc_id, "idx": idx, "corners": corners, "rotation": 0, "filter": filter_name}
 
 
-def list_pages(doc_id: str) -> list[dict]:
+def list_pages(doc_id: str, with_ocr: bool = False) -> list[dict]:
     with _lock:
         rows = conn().execute("SELECT * FROM pages WHERE doc_id=? ORDER BY idx", (doc_id,)).fetchall()
     out = []
     for r in rows:
         d = dict(r)
         d["corners"] = json.loads(d["corners"]) if d["corners"] else None
-        d["has_ocr"] = bool(d.get("ocr_json"))
-        d.pop("ocr_json", None)
+        raw = d.pop("ocr_json", None)
+        d["has_ocr"] = bool(raw)
+        if with_ocr and raw:
+            # 只回传界面需要的字段，避免把整包 box 坐标塞进列表接口
+            try:
+                data = json.loads(raw)
+                d["ocr"] = {"text": data.get("text", ""), "count": len(data.get("items") or [])}
+            except (ValueError, TypeError):
+                d["ocr"] = None
         out.append(d)
     return out
 
@@ -220,17 +242,19 @@ def reorder(doc_id: str, order: list[str]) -> None:
     touch_doc(doc_id)
 
 
-def page_first_thumb(doc_id: str) -> str | None:
-    p = page_dir_rel_thumb(doc_id)
-    return p
+def page_first_thumb(doc_id: str, version: float | None = None) -> str | None:
+    """取文档第 1 页的缩略图（按 idx，而不是按页面 ID 的字典序）。
 
-
-def page_dir_rel_thumb(doc_id: str) -> str | None:
-    d = config.DOCS_DIR / doc_id / "pages"
-    if not d.exists():
-        return None
-    for sub in sorted(d.iterdir()):
-        t = sub / "thumb.jpg"
-        if t.exists():
-            return f"/files/{doc_id}/pages/{sub.name}/thumb.jpg"
+    version 传入文档 updated_at，用于给缩略图加缓存版本号：
+    /files 是 7 天强缓存，页面改过之后库里的图必须靠 querystring 失效。
+    """
+    with _lock:
+        rows = conn().execute("SELECT id FROM pages WHERE doc_id=? ORDER BY idx", (doc_id,)).fetchall()
+    for r in rows:
+        pdir = page_dir(doc_id, r["id"])
+        if (pdir / "thumb.jpg").exists():
+            url = f"/files/{doc_id}/pages/{r['id']}/thumb.jpg"
+            if version:
+                url += f"?v={int(version)}"
+            return url
     return None

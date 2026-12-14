@@ -7,8 +7,12 @@
 """
 from __future__ import annotations
 
+import logging
+
 import cv2
 import numpy as np
+
+logger = logging.getLogger("pagefix")
 
 FILTER_KEYS = ("original", "enhance", "bw", "gray", "shadow", "contract", "sharpen")
 
@@ -178,11 +182,22 @@ def apply_filter(bgr: np.ndarray, name: str) -> np.ndarray:
     try:
         return fn(bgr)
     except Exception:
+        # 不让单张图拖垮整个请求，但要留痕：否则用户只看到“滤镜没效果”
+        logger.warning("滤镜 %s 执行失败，已回退原图", name, exc_info=True)
         return bgr
 
 
-def add_watermark(bgr: np.ndarray, text: str, opacity: float = 0.16) -> np.ndarray:
-    """平铺斜向文字水印。"""
+def add_watermark(
+    bgr: np.ndarray,
+    text: str,
+    opacity: float = 0.16,
+    angle: float = 24.0,
+) -> np.ndarray:
+    """平铺斜向文字水印。
+
+    先把文字渲染成一张小图再旋转，而不是旋转整页图层：
+    4000px 的页面若整层旋转，会多占上百 MB 内存，NAS 上很容易被 OOM。
+    """
     if not text.strip():
         return bgr
     from PIL import Image, ImageDraw, ImageFont
@@ -190,8 +205,6 @@ def add_watermark(bgr: np.ndarray, text: str, opacity: float = 0.16) -> np.ndarr
     from ..config import find_font
 
     h, w = bgr.shape[:2]
-    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
     size = max(18, int(min(w, h) / 26))
     font_path = find_font()
     try:
@@ -199,20 +212,23 @@ def add_watermark(bgr: np.ndarray, text: str, opacity: float = 0.16) -> np.ndarr
     except Exception:
         font = ImageFont.load_default()
 
-    bbox = draw.textbbox((0, 0), text, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    step_x, step_y = int(tw * 2.2) + 60, int(th * 4) + 80
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    bbox = probe.textbbox((0, 0), text, font=font)
+    tw, th = max(1, bbox[2] - bbox[0]), max(1, bbox[3] - bbox[1])
     alpha = int(255 * max(0.02, min(0.6, opacity)))
 
-    tile = Image.new("RGBA", (step_x, step_y), (0, 0, 0, 0))
-    td = ImageDraw.Draw(tile)
-    td.text(((step_x - tw) / 2, (step_y - th) / 2), text, font=font, fill=(120, 120, 120, alpha))
+    mark = Image.new("RGBA", (tw + 12, th + 12), (0, 0, 0, 0))
+    ImageDraw.Draw(mark).text((6 - bbox[0], 6 - bbox[1]), text, font=font, fill=(120, 120, 120, alpha))
+    mark = mark.rotate(angle, resample=Image.BICUBIC, expand=True)
 
-    for y in range(-step_y, h + step_y, step_y):
-        for x in range(-step_x, w + step_x, step_x):
-            layer.alpha_composite(tile, (x, y))
+    step_x = max(60, int(mark.width * 1.05) + 30)
+    step_y = max(80, int(mark.height * 1.5) + 50)
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    # 只用非负坐标落图：既避免部分 Pillow 版本对负偏移报错，也保证左上角有覆盖
+    for y in range(0, h, step_y):
+        for x in range(0, w, step_x):
+            layer.alpha_composite(mark, (x, y))
 
-    layer = layer.rotate(0)
     base = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)).convert("RGBA")
     base.alpha_composite(layer)
     return cv2.cvtColor(np.array(base.convert("RGB")), cv2.COLOR_RGB2BGR)

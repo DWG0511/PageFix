@@ -38,8 +38,8 @@ def _find_bash() -> str | None:
 
     for c in (
         _sh.which("bash"),
-        r"C://Program Files//Git//bin//bash.exe",
-        r"C://Program Files (x86)//Git//bin//bash.exe",
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
         "/bin/bash",
     ):
         if c and Path(c).exists() and "System32" not in c:

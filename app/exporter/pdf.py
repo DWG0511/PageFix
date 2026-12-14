@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import io
+import logging
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+logger = logging.getLogger("pagefix")
 
 A4_MM = (210.0, 297.0)
 
@@ -48,7 +51,8 @@ def compose_a4(img: np.ndarray, dpi: int = 200, margin_mm: float = 8.0) -> tuple
     s = min(avail_w / w, avail_h / h)
     nw, nh = max(1, int(w * s)), max(1, int(h * s))
     resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
-    ox, oy = (pw - nw) // 2, m
+    # 水平、垂直都居中：旧版只居中横向，页面总贴在顶部页边距上
+    ox, oy = (pw - nw) // 2, m + (avail_h - nh) // 2
     canvas[oy : oy + nh, ox : ox + nw] = resized
     return canvas, (float(ox), float(oy), float(s))
 
@@ -102,7 +106,11 @@ def build_pdf(
     # 没有系统字体时由 _add_text_layer 内部回退到内置 CJK 字体，
     # 否则 NAS 这类精简系统上的可搜索 PDF 会静默丢失文字层。
     if ocr_pages:
-        text_added = _add_text_layer(out_path, ocr_pages, layout, dpi, font_path)
+        try:
+            text_added = _add_text_layer(out_path, ocr_pages, layout, dpi, font_path)
+        except Exception:
+            # 文字层失败不应连带整个 PDF 导出失败：图已经是可用的
+            logger.warning("可搜索 PDF 的文字层写入失败，已只导出图像", exc_info=True)
 
     return {
         "path": str(out_path),
@@ -188,7 +196,12 @@ def _add_text_layer(
 
     # PyMuPDF 不允许非增量方式覆盖原文件，先写临时文件再替换
     tmp_path = pdf_path.with_suffix(".layer.tmp")
-    doc.save(str(tmp_path), deflate=True, garbage=3, deflate_images=True)
-    doc.close()
+    try:
+        doc.save(str(tmp_path), deflate=True, garbage=3, deflate_images=True)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    finally:
+        doc.close()
     tmp_path.replace(pdf_path)
     return added

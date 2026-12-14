@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import shutil
 import time
-import zipfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config, storage
@@ -32,11 +32,13 @@ from .imaging import (
     shrink_corners,
     warp_perspective,
 )
-from .ocr.engine import OcrEngine, OcrUnavailable
+from .ocr.engine import OcrEngine
 from .ocr.table import build_table, grid_to_markdown
 
-VERSION = "2.0.0"
+VERSION = "2.0.3"
 APP_NAME = "正页 PageFix"
+
+logger = logging.getLogger("pagefix")
 
 app = FastAPI(title=APP_NAME, version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
 config.ensure_dirs()
@@ -84,20 +86,43 @@ def _resize_max(img: np.ndarray, side: int) -> np.ndarray:
 
 
 def _normalize_upload(raw: bytes) -> np.ndarray:
-    """解码上传图，按 EXIF 方向摆正，并限制最大边。"""
+    """解码上传图，按 EXIF 方向摆正，透明区铺白，并限制最大边。"""
     from PIL import Image, ImageOps
 
     try:
         pil = Image.open(io.BytesIO(raw))
         pil = ImageOps.exif_transpose(pil)
+        if pil.mode in ("RGBA", "LA") or (pil.mode == "P" and "transparency" in pil.info):
+            # 透明区不能直接丢 alpha（会变成黑底），先合成到白纸上
+            rgba = pil.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            pil = Image.alpha_composite(bg, rgba)
         pil = pil.convert("RGB")
         img = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
     except Exception:
         arr = np.frombuffer(raw, dtype=np.uint8)
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if img is None:
-            raise HTTPException(400, "不支持的图片格式")
+            raise HTTPException(400, "不支持的图片格式（HEIC/HEIF 需先转成 JPG，或用系统「存储为」导出）")
     return _resize_max(img, config.FULL_MAX_SIDE)
+
+
+def _valid_corners(cs: Any) -> bool:
+    """四角是否可用于透视变换：四点互不重合，且归一化面积不小于 1%。"""
+    try:
+        pts = [(float(p[0]), float(p[1])) for p in cs]
+    except (TypeError, ValueError, IndexError):
+        return False
+    if len(pts) != 4:
+        return False
+    if len({(round(x, 4), round(y, 4)) for x, y in pts}) < 4:
+        return False
+    area = 0.0
+    for i in range(4):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % 4]
+        area += x1 * y2 - x2 * y1
+    return abs(area) / 2.0 >= 0.01
 
 
 def _render_page(doc_id: str, page: dict) -> dict:
@@ -107,9 +132,17 @@ def _render_page(doc_id: str, page: dict) -> dict:
     img = _imread(src)
 
     corners = page.get("corners")
+    if corners and not _valid_corners(corners):
+        # 四角被拖到重合/自交时退回整图，绝不让 cv2 抛异常打断整个请求
+        logger.warning("页面 %s 的四角无效，回退为整图", page["id"])
+        corners = None
     if corners:
         corners = shrink_corners(corners, 0.006)
-    warped = warp_perspective(img, corners, max_side=config.FULL_MAX_SIDE)
+    try:
+        warped = warp_perspective(img, corners, max_side=config.FULL_MAX_SIDE)
+    except Exception:
+        logger.exception("透视矫正失败，回退为整图：%s", page["id"])
+        warped = _resize_max(img, config.FULL_MAX_SIDE)
     warped = crop_margin(warped)
     if page.get("rotation"):
         warped = rotate(warped, int(page["rotation"]))
@@ -164,7 +197,7 @@ def api_create_doc(payload: dict = Body(default={})) -> dict:
 
 @app.get("/api/documents/{doc_id}")
 def api_get_doc(doc_id: str) -> dict:
-    d = storage.get_doc(doc_id)
+    d = storage.get_doc(doc_id, with_ocr=True)
     if not d:
         raise HTTPException(404, "文档不存在")
     for p in d["pages"]:
@@ -186,6 +219,8 @@ def api_rename_doc(doc_id: str, payload: dict = Body(...)) -> dict:
 
 @app.delete("/api/documents/{doc_id}")
 def api_delete_doc(doc_id: str) -> dict:
+    if not storage.get_doc(doc_id):
+        raise HTTPException(404, "文档不存在")
     storage.delete_doc(doc_id)
     return {"ok": True}
 
@@ -202,20 +237,27 @@ async def api_upload_pages(
     if filter_name not in {k for k, _ in config.FILTERS}:
         filter_name = "enhance"
 
-    created = []
+    # 先把整批读完并校验大小，再动数据库：避免第 3 张超限时前两张已经入库
+    limit = config.MAX_UPLOAD_MB * 1024 * 1024
+    raws: list[bytes] = []
     for f in files:
         raw = await f.read()
         if not raw:
             continue
-        if len(raw) > config.MAX_UPLOAD_MB * 1024 * 1024:
-            raise HTTPException(413, f"单张图片超过 {config.MAX_UPLOAD_MB}MB")
+        if len(raw) > limit:
+            raise HTTPException(413, f"「{f.filename or '图片'}」超过 {config.MAX_UPLOAD_MB}MB，请压缩后再导入")
+        raws.append(raw)
 
+    created = []
+    for raw in raws:
         def _work(r: bytes = raw) -> dict:
             img = _normalize_upload(r)
             corners, conf = ([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0)
             if auto_detect:
                 corners, conf = detect_document(img)
             ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+            if not ok:
+                raise HTTPException(400, "图片编码失败，请换一张图片重试")
             page = storage.add_page(doc_id, buf.tobytes(), corners, filter_name)
             page["corners"] = storage.get_page(page["id"])["corners"]
             info = _render_page(doc_id, storage.get_page(page["id"]))
@@ -237,9 +279,18 @@ async def api_reprocess(page_id: str, payload: dict = Body(default={})) -> dict:
         cs = payload["corners"]
         if len(cs) != 4:
             raise HTTPException(400, "corners 需要 4 个点")
-        fields["corners"] = [[float(max(0.0, min(1.0, p[0]))), float(max(0.0, min(1.0, p[1])))] for p in cs]
+        try:
+            clamped = [[float(max(0.0, min(1.0, p[0]))), float(max(0.0, min(1.0, p[1])))] for p in cs]
+        except (TypeError, ValueError, IndexError):
+            raise HTTPException(400, "corners 格式不正确")
+        if not _valid_corners(clamped):
+            raise HTTPException(400, "四角位置异常（有重合或面积过小），请重新拖动")
+        fields["corners"] = clamped
     if "rotation" in payload:
-        fields["rotation"] = int(payload["rotation"]) % 360
+        try:
+            fields["rotation"] = int(payload["rotation"]) % 360
+        except (TypeError, ValueError):
+            raise HTTPException(400, "rotation 必须是整数角度")
     if "filter" in payload and payload["filter"] in {k for k, _ in config.FILTERS}:
         fields["filter"] = payload["filter"]
 
@@ -313,6 +364,26 @@ def api_move_page(doc_id: str, page_id: str, payload: dict = Body(...)) -> dict:
 
 # ---------------------------------------------------------------- OCR
 
+def _ocr_payload(page_id: str, img: np.ndarray, items: list[dict]) -> dict:
+    """把一次 OCR 结果落库：items / grid / text 一次写全。
+
+    「识别本页」和「识别全部」必须写同一种结构。旧版「识别全部」只写了
+    items/text，漏了 grid，导致点完「识别全部」再导出 Excel 必定报
+    “没有可导出的表格数据”。
+    """
+    h, w = img.shape[:2]
+    grid = build_table(items, page_w=float(w))
+    data = {
+        "items": items,
+        "width": w,
+        "height": h,
+        "grid": grid,
+        "text": "\n".join(it["text"] for it in items),
+    }
+    storage.update_page(page_id, ocr_json=json.dumps(data, ensure_ascii=False))
+    return data
+
+
 @app.post("/api/pages/{page_id}/ocr")
 async def api_ocr_page(page_id: str) -> dict:
     page = storage.get_page(page_id)
@@ -323,21 +394,12 @@ async def api_ocr_page(page_id: str) -> dict:
         raise HTTPException(503, eng.error or "OCR 引擎不可用")
 
     full = storage.page_dir(page["doc_id"], page_id) / "full.jpg"
+    if not full.exists():
+        raise HTTPException(409, "本页还没有处理图，请重新导入或切换一次滤镜后再识别")
 
     def _work() -> dict:
         img = _imread(full)
-        items = eng.run(img)
-        h, w = img.shape[:2]
-        grid = build_table(items, page_w=float(w))
-        data = {
-            "items": items,
-            "width": w,
-            "height": h,
-            "grid": grid,
-            "text": "\n".join(it["text"] for it in items),
-        }
-        storage.update_page(page_id, ocr_json=json.dumps(data, ensure_ascii=False))
-        return data
+        return _ocr_payload(page_id, img, eng.run(img))
 
     data = await run_in_threadpool(_work)
     return {
@@ -363,10 +425,20 @@ async def api_ocr_doc(doc_id: str) -> dict:
         full = storage.page_dir(doc_id, p["id"]) / "full.jpg"
         if not full.exists():
             continue
-        items = await run_in_threadpool(eng.run, _imread(full))
-        text = "\n".join(it["text"] for it in items)
-        storage.update_page(p["id"], ocr_json=json.dumps({"items": items, "text": text}, ensure_ascii=False))
-        results.append({"page_id": p["id"], "count": len(items), "text": text})
+
+        def _work(path: Path = full, pid: str = p["id"]) -> dict:
+            img = _imread(path)
+            return _ocr_payload(pid, img, eng.run(img))
+
+        data = await run_in_threadpool(_work)
+        results.append(
+            {
+                "page_id": p["id"],
+                "count": len(data["items"]),
+                "text": data["text"],
+                "grid": data["grid"],
+            }
+        )
     return {"pages": results, "text": "\n\n".join(r["text"] for r in results)}
 
 
@@ -378,18 +450,20 @@ def _export_dir(doc_id: str) -> Path:
     return d
 
 
-def _page_images(doc_id: str) -> list[Path]:
-    doc = storage.get_doc(doc_id)
-    if not doc:
-        raise HTTPException(404, "文档不存在")
-    files = []
+def _page_files(doc: dict) -> list[tuple[dict, Path]]:
+    """返回 (页面, full.jpg) 列表，顺序与导出/OCR 完全一致。
+
+    旧版这里“过滤掉缺图页”，而可搜索 PDF 的文字层却按全量页构建，
+    一旦某页缺图，后面所有页的文字层都会错位一页。
+    """
+    pairs: list[tuple[dict, Path]] = []
     for p in doc["pages"]:
-        f = storage.page_dir(doc_id, p["id"]) / "full.jpg"
+        f = storage.page_dir(doc["id"], p["id"]) / "full.jpg"
         if f.exists():
-            files.append(f)
-    if not files:
-        raise HTTPException(400, "文档中没有页面")
-    return files
+            pairs.append((p, f))
+    if not pairs:
+        raise HTTPException(400, "文档中没有可导出的页面")
+    return pairs
 
 
 def _apply_watermark_files(files: list[Path], text: str, tmpdir: Path) -> list[Path]:
@@ -405,18 +479,31 @@ def _apply_watermark_files(files: list[Path], text: str, tmpdir: Path) -> list[P
 
 @app.post("/api/documents/{doc_id}/export")
 async def api_export(doc_id: str, payload: dict = Body(default={})) -> dict:
-    kind = payload.get("type", "pdf")
-    mode = payload.get("mode", "a4")
-    dpi = int(payload.get("dpi", 200))
+    kind = str(payload.get("type", "pdf"))
+    mode = str(payload.get("mode", "a4"))
     searchable = bool(payload.get("searchable", False))
-    watermark = (payload.get("watermark") or "").strip()
-    gap = int(payload.get("gap", 0))
-    fmt = payload.get("format", "jpg")
+    watermark = str(payload.get("watermark") or "").strip()
+    fmt = str(payload.get("format", "jpg")).lower()
+    if fmt not in ("jpg", "jpeg", "png"):
+        fmt = "jpg"
+    try:
+        dpi = int(payload.get("dpi", 200))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "dpi 必须是整数")
+    # dpi 会直接参与除法和画布尺寸计算，0 会除零、过大则吃内存
+    dpi = max(96, min(600, dpi))
+    try:
+        gap = int(payload.get("gap", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "页间距必须是整数")
+    gap = max(0, min(400, gap))
 
     doc = storage.get_doc(doc_id)
     if not doc:
         raise HTTPException(404, "文档不存在")
-    files = _page_images(doc_id)
+    pairs = _page_files(doc)
+    pages = [p for p, _ in pairs]
+    files = [f for _, f in pairs]
     outdir = _export_dir(doc_id)
     stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
     safe_name = "".join(ch for ch in doc["name"] if ch not in '\\/:*?"<>|').strip() or "scan"
@@ -430,8 +517,9 @@ async def api_export(doc_id: str, payload: dict = Body(default={})) -> dict:
             out = outdir / f"{safe_name}_{stamp}.pdf"
             ocr_pages = None
             if searchable:
+                # 必须与 files 同序、同长度，否则文字层会整体错位
                 ocr_pages = []
-                for p in doc["pages"]:
+                for p in pages:
                     row = storage.get_page(p["id"])
                     data = json.loads(row["ocr_json"]) if row and row.get("ocr_json") else None
                     ocr_pages.append(data.get("items") if data else [])
@@ -448,20 +536,23 @@ async def api_export(doc_id: str, payload: dict = Body(default={})) -> dict:
             await run_in_threadpool(export_long_image, files, out, 1400, gap)
             result = {"file": f"/files/{doc_id}/exports/{quote(out.name)}", "name": out.name}
         elif kind == "excel":
-            grid = []
-            for p in doc["pages"]:
+            grid: list[list[str]] = []
+            for p in pages:
                 row = storage.get_page(p["id"])
                 data = json.loads(row["ocr_json"]) if row and row.get("ocr_json") else None
                 if data and data.get("grid"):
                     grid.extend(data["grid"])
             if not grid:
                 raise HTTPException(400, "没有可导出的表格数据，请先执行 OCR")
+            # 各页列数可能不同，先补齐成矩形，避免 Excel 里行长短不一
+            ncol = max(len(r) for r in grid)
+            grid = [list(r) + [""] * (ncol - len(r)) for r in grid]
             out = outdir / f"{safe_name}_{stamp}.xlsx"
             await run_in_threadpool(grid_to_xlsx, grid, out)
             result = {"file": f"/files/{doc_id}/exports/{quote(out.name)}", "name": out.name}
         elif kind == "text":
             texts = []
-            for p in doc["pages"]:
+            for p in pages:
                 row = storage.get_page(p["id"])
                 data = json.loads(row["ocr_json"]) if row and row.get("ocr_json") else None
                 if data:
@@ -478,7 +569,7 @@ async def api_export(doc_id: str, payload: dict = Body(default={})) -> dict:
             shutil.rmtree(wm_tmp, ignore_errors=True)
 
     result["download"] = result["file"]
-    result["size"] = int((outdir / result["name"]).stat().st_size)
+    result["size"] = int(out.stat().st_size)
     return result
 
 
@@ -497,16 +588,16 @@ async def api_idcard(
     tmpdir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
     try:
-        for f in files[:4]:
+        for i, f in enumerate(files[:4]):
             raw = await f.read()
             if not raw:
                 continue
 
-            def _prep(r: bytes = raw) -> Path:
+            def _prep(r: bytes = raw, n: int = i) -> Path:
                 img = _normalize_upload(r)
                 corners, _ = detect_document(img)
                 warped = crop_margin(warp_perspective(img, corners, 3000))
-                p = tmpdir / f"g{len(paths)}.jpg"
+                p = tmpdir / f"g{n}.jpg"
                 _imwrite(warped, p, 95)
                 return p
 
@@ -517,7 +608,13 @@ async def api_idcard(
 
         size_mm = None
         if width_mm and height_mm:
-            size_mm = (float(width_mm), float(height_mm))
+            try:
+                w_mm, h_mm = float(width_mm), float(height_mm)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "宽高必须是数字（单位毫米）")
+            if not (10 <= w_mm <= 300 and 10 <= h_mm <= 400):
+                raise HTTPException(400, "宽高需在 10–300mm 之间")
+            size_mm = (w_mm, h_mm)
 
         ext = "pdf" if fmt == "pdf" else "jpg"
         out = config.DOCS_DIR / "_idcard" / f"idcard_{time.strftime('%Y%m%d-%H%M%S')}_{storage.new_id()[:6]}.{ext}"

@@ -21,17 +21,35 @@ def rel_to_px(corners: list[list[float]], w: int, h: int) -> np.ndarray:
     return order_points(pts)
 
 
+def _quad_usable(pts: np.ndarray, w: int, h: int) -> bool:
+    """透视变换前的几何校验：不退化、面积够、长宽比不极端。"""
+    area = 0.0
+    for i in range(4):
+        x1, y1 = float(pts[i][0]), float(pts[i][1])
+        x2, y2 = float(pts[(i + 1) % 4][0]), float(pts[(i + 1) % 4][1])
+        area += x1 * y2 - x2 * y1
+    area = abs(area) / 2.0
+    if area < max(64.0, w * h * 0.01):
+        return False
+    edges = [float(np.linalg.norm(pts[(i + 1) % 4] - pts[i])) for i in range(4)]
+    if min(edges) < 8.0:
+        return False
+    return True
+
+
 def warp_perspective(
     img: np.ndarray,
     corners: list[list[float]] | None,
     max_side: int = 4000,
 ) -> np.ndarray:
-    """按四角（相对坐标）做透视矫正。corners 为 None 时仅做尺寸限制。"""
+    """按四角（相对坐标）做透视矫正。corners 为 None 或几何无效时仅做尺寸限制。"""
     if corners is None:
         return _resize_max(img, max_side)
 
     h, w = img.shape[:2]
     src = rel_to_px(corners, w, h)
+    if not _quad_usable(src, w, h):
+        return _resize_max(img, max_side)
 
     wA = np.linalg.norm(src[1] - src[0])
     wB = np.linalg.norm(src[2] - src[3])
@@ -39,12 +57,18 @@ def warp_perspective(
     hB = np.linalg.norm(src[2] - src[1])
     out_w = max(int(round(max(wA, wB))), 8)
     out_h = max(int(round(max(hA, hB))), 8)
+    if max(out_w, out_h) / max(1, min(out_w, out_h)) > 60:
+        return _resize_max(img, max_side)
 
     dst = np.array([[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]], dtype=np.float32)
-    M = cv2.getPerspectiveTransform(src, dst)
-    out = cv2.warpPerspective(
-        img, M, (out_w, out_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
-    )
+    try:
+        M = cv2.getPerspectiveTransform(src, dst)
+        out = cv2.warpPerspective(
+            img, M, (out_w, out_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+        )
+    except cv2.error:
+        # 极端退化（三点共线等）时不让异常上抛，退回整图
+        return _resize_max(img, max_side)
     return _resize_max(out, max_side)
 
 

@@ -8,3 +8,6 @@ openpyxl>=3.1
 pymupdf>=1.24
 rapidocr>=1.4
 onnxruntime>=1.17
+# Windows 便携版的系统托盘（run.py 的源码模式不需要，Docker 更不需要）
+pystray>=0.19; sys_platform == "win32"
+pywin32>=306; sys_platform == "win32"
