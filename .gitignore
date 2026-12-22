@@ -29,3 +29,6 @@ logs/
 
 # 工作区内部数据（含设备信息，不入库）
 .workbuddy/
+
+# 根目录 fpk 安装包（通过 Release 发布，不入库）
+*.fpk

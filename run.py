@@ -26,6 +26,31 @@ def _local_ip() -> str:
         return "127.0.0.1"
 
 
+def _dualstack_socket(port: int) -> socket.socket | None:
+    """IPv6 双栈监听：显式设 IPV6_V6ONLY=0。
+
+    仅 bind("::") 能否接收 IPv4 取决于内核参数 net.ipv6.bindv6only。
+    部分 NAS / 加固系统把它设为 1，此时只监听 IPv6，局域网 IPv4 无法访问
+    （只有 IPv6 / AAAA 域名能进来）。对套接字显式关闭 v6only 后 IPv4 + IPv6
+    都可用；失败返回 None，由调用方回退常规 host 监听。
+    """
+    if not socket.has_ipv6:
+        return None
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except (AttributeError, OSError):
+            pass
+        sock.bind(("::", port))
+        sock.listen(2048)
+        return sock
+    except OSError:
+        sock.close()
+        return None
+
+
 def main() -> None:
     port = config.PORT
     host = config.HOST
@@ -45,6 +70,13 @@ def main() -> None:
             webbrowser.open(url)
 
         threading.Thread(target=_open, daemon=True).start()
+
+    dual = _dualstack_socket(port) if host in ("::", "[::]") else None
+    if dual is not None:
+        print(f"  监听地址 : [::]:{port}（IPv4 + IPv6 双栈）")
+        srv = uvicorn.Server(uvicorn.Config("app.main:app", log_level="info", access_log=False))
+        srv.run(sockets=[dual])
+        return
 
     uvicorn.run("app.main:app", host=host, port=port, log_level="info", access_log=False)
 

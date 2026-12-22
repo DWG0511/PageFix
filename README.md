@@ -256,26 +256,34 @@ python -m PyInstaller --noconfirm --distpath dist/win --workpath _draft/pyi pack
 - 剔除了 OpenCV 的 ffmpeg 视频编解码库（40MB），本应用只做图片解码，不受影响。
 - onedir 而非 onefile：onefile 每次启动要解压约 320MB 到临时目录，冷启动 10 秒以上。
 
-### 飞牛 fpk 应用包
+### 飞牛 fpk 应用包（2.0.4 起：x86 与 ARM 单包）
 
 ```bash
-# 1) 下载 Linux 平台依赖（manylinux wheel）
+# 1) 下载 x86_64 依赖（跳过 Windows 专属包）
+grep -v 'sys_platform' requirements.txt > requirements-linux.txt
 python -m pip download --only-binary=:all: \
   --platform manylinux_2_28_x86_64 --platform manylinux_2_27_x86_64 \
   --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64 \
   --python-version 312 --implementation cp --abi cp312 \
-  -d packaging/fpk/wheels -r requirements.txt
+  -d packaging/fpk/wheels -r requirements-linux.txt
 
-# 2) 构建
+# 2) 下载 aarch64 依赖
+python -m pip download --only-binary=:all: \
+  --platform manylinux_2_28_aarch64 --platform manylinux_2_27_aarch64 \
+  --platform manylinux2014_aarch64 --platform manylinux_2_17_aarch64 \
+  --python-version 312 --implementation cp --abi cp312 \
+  -d packaging/fpk/wheels-arm -r requirements-linux.txt
+
+# 3) 构建（manifest platform=all，产物约 397 MB）
 python packaging/build_fpk.py
 ```
 
-产物 `dist/PageFix-2.0.3-x86.fpk`。包结构与官方契约一致：
+产物 `dist/PageFix-2.0.4-all.fpk`。包内 `site-packages-x86_64/` 与 `site-packages-aarch64/` 各含一套 CPython 3.12 原生依赖，`cmd/main` 按 `uname -m` 选择对应目录；商店显示为 x86 & ARM。包结构与官方契约一致：
 
 ```
 manifest              appname/version/platform/service_port/install_dep_apps/checksum
 ICON.PNG  ICON_256.PNG
-app.tgz               应用代码 + 内置 site-packages + 桌面入口 ui/
+app.tgz               应用代码 + 双架构 site-packages-* + 桌面入口 ui/
 cmd/                  main(start/stop/status) + install_*/uninstall_*/config_*
 config/               privilege(package 用户) + resource
 wizard/               install / uninstall 提示

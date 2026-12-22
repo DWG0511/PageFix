@@ -35,7 +35,7 @@ from .imaging import (
 from .ocr.engine import OcrEngine
 from .ocr.table import build_table, grid_to_markdown
 
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 APP_NAME = "正页 PageFix"
 
 logger = logging.getLogger("pagefix")

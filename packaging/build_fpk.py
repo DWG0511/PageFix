@@ -29,13 +29,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FPK_WORK = ROOT / "packaging" / "fpk"
 WHEELS = FPK_WORK / "wheels"
+WHEELS_ARM = FPK_WORK / "wheels-arm"
 STAGE = ROOT / "_draft" / "fpk_build" / "stage"
 APP_TGZ_DIR = ROOT / "_draft" / "fpk_build" / "app_tgz"
 SITEPKGS = ROOT / "_draft" / "fpk_build" / "sitepkgs"
+SITEPKGS_ARM = ROOT / "_draft" / "fpk_build" / "sitepkgs-aarch64"
 DIST = ROOT / "dist"
 
 APPNAME = "PageFix"
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 DISPLAY_NAME = "正页"
 PORT = 8765
 DATA_PATH = "${TRIM_PKGVAR}"
@@ -45,7 +47,7 @@ version         = {VERSION}
 display_name    = {DISPLAY_NAME}
 desc            = 处理微信、QQ 收到的合同票据病历照片：自动找纸边、拉正歪斜、去阴影，多页合成可搜索 PDF。本地 OCR 断网可用，表格可导 Excel，文件只存自己硬盘。
 source          = thirdparty
-platform        = x86
+platform        = all
 maintainer      = DWG0511
 maintainer_url  = https://github.com/DWG0511
 desktop_uidir   = ui
@@ -56,7 +58,7 @@ service_port    = {PORT}
 checkport       = true
 disable_authorization_path = false
 fpk_version     = {VERSION}
-changelog       = 首个版本：文档扫描、滤镜、OCR、表格识别、证件拼版、PDF 导出。
+changelog       = 2.0.4：修复局域网 IPv4 无法访问（显式开启 IPv4/IPv6 双栈监听，未生效时自动回退 0.0.0.0）；x86 与 ARM 合并为单一安装包，启动时按设备架构自动选择依赖。
 """
 
 PRIVILEGE = {
@@ -128,6 +130,11 @@ PID_FILE="${VAR_DIR}/app.pid"
 PORT="${TRIM_SERVICE_PORT:-__PORT__}"
 # 默认双栈：域名只有 AAAA 记录时也能进来
 HOST_PREF="${PAGEFIX_HOST:-::}"
+# 单包双架构：依赖分别放在 site-packages-x86_64 / site-packages-aarch64
+case "$(uname -m)" in
+  aarch64|arm64) SITE_DIR="${APP_DIR}/site-packages-aarch64" ;;
+  *)             SITE_DIR="${APP_DIR}/site-packages-x86_64" ;;
+esac
 
 log_msg() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
@@ -163,7 +170,7 @@ pick_python() {
     if command -v "$c" >/dev/null 2>&1; then
       # 版本够不够、能不能真的加载随包的 cp312 扩展，都要试过才算
       if "$c" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 10) else 1)' 2>/dev/null \
-         && PYTHONPATH="${APP_DIR}:${APP_DIR}/site-packages" \
+         && PYTHONPATH="${APP_DIR}:${SITE_DIR}" \
             "$c" -c 'import PIL, uvicorn, fastapi' >/dev/null 2>&1; then
         command -v "$c"
         return 0
@@ -179,17 +186,17 @@ port_ready() {
   "$py" - "$PORT" <<'PY' 2>/dev/null
 import socket, sys
 port = int(sys.argv[1])
-for host, family in (("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)):
-    s = socket.socket(family, socket.SOCK_STREAM)
-    s.settimeout(1)
-    try:
-        s.connect((host, port))
-        sys.exit(0)
-    except Exception:
-        pass
-    finally:
-        s.close()
-sys.exit(1)
+# 以 IPv4 回环可连为准：若 :: 只监听了 IPv6（bindv6only=1），局域网 IPv4
+# 进不来，这里判为未就绪，让 start_app 回退到 0.0.0.0 而不是误报成功。
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(1)
+try:
+    s.connect(("127.0.0.1", port))
+    sys.exit(0)
+except Exception:
+    sys.exit(1)
+finally:
+    s.close()
 PY
 }
 
@@ -200,7 +207,7 @@ launch() {
   PAGEFIX_DATA="$VAR_DIR" \
   PAGEFIX_PORT="$PORT" \
   PAGEFIX_HOST="$host" \
-  PYTHONPATH="${APP_DIR}:${APP_DIR}/site-packages" \
+  PYTHONPATH="${APP_DIR}:${SITE_DIR}" \
   PYTHONUNBUFFERED=1 \
     nohup "$py" "${APP_DIR}/run.py" --no-browser >> "$LOG_FILE" 2>&1 &
   echo "$!" > "$PID_FILE"
@@ -477,13 +484,13 @@ def _write_json(path: Path, obj) -> None:
     _write(path, json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
 
 
-def unpack_wheels(dest: Path) -> int:
+def unpack_wheels(dest: Path, wheels_dir: Path | None = None) -> int:
     """把 manylinux wheel 解包为可直接使用的 site-packages。
 
     宿主环境可能对批量删除设限（>50 文件直接终止进程），因此不复用删除策略：
     以 wheel 清单指纹做 stamp，命中则直接复用上次结果。
     """
-    wheels = sorted(WHEELS.glob("*.whl"))
+    wheels = sorted((wheels_dir or WHEELS).glob("*.whl"))
     if not wheels:
         raise SystemExit("未找到 wheel，请先执行 pip download（见 README 打包章节）")
 
@@ -514,8 +521,8 @@ def unpack_wheels(dest: Path) -> int:
     return n
 
 
-def build_app_tgz(dest: Path, sitepkgs: Path) -> Path:
-    """构建 app.tgz：ui/ + app/ + site-packages/ + run.py，作为 TRIM_APPDEST 内容。"""
+def build_app_tgz(dest: Path, sitepkgs: Path, sitepkgs_arm: Path) -> Path:
+    """构建 app.tgz：ui/ + app/ + 两套 site-packages-* + run.py，作为 TRIM_APPDEST 内容。"""
     APP_TGZ_DIR.mkdir(parents=True, exist_ok=True)
 
     # 应用代码
@@ -536,13 +543,15 @@ def build_app_tgz(dest: Path, sitepkgs: Path) -> Path:
             encoding="utf-8",
         )
 
-    # 依赖
-    shutil.copytree(
-        sitepkgs,
-        APP_TGZ_DIR / "site-packages",
-        ignore=shutil.ignore_patterns("tests", "test", "__pycache__", "*.pyc", "benchmarks"),
-        dirs_exist_ok=True,
-    )
+    # 依赖：x86_64 与 aarch64 各一套，运行时按 uname -m 选择
+    for src, name in ((sitepkgs, "site-packages-x86_64"),
+                      (sitepkgs_arm, "site-packages-aarch64")):
+        shutil.copytree(
+            src,
+            APP_TGZ_DIR / name,
+            ignore=shutil.ignore_patterns("tests", "test", "__pycache__", "*.pyc", "benchmarks"),
+            dirs_exist_ok=True,
+        )
 
     # 桌面入口
     ui = APP_TGZ_DIR / "ui"
@@ -563,13 +572,15 @@ def build() -> Path:
     t0 = time.time()
     _clean(STAGE)
 
-    print("[1/5] 解包 Linux 依赖 ...")
+    print("[1/5] 解包 x86_64 与 aarch64 依赖 ...")
     sitepkgs = SITEPKGS
-    n = unpack_wheels(sitepkgs)
-    print(f"      {n} 个文件")
+    n = unpack_wheels(sitepkgs, WHEELS)
+    sitepkgs_arm = SITEPKGS_ARM
+    n_arm = unpack_wheels(sitepkgs_arm, WHEELS_ARM)
+    print(f"      x86_64 {n} 个文件 / aarch64 {n_arm} 个文件")
 
     print("[2/5] 构建 app.tgz ...")
-    tgz = build_app_tgz(STAGE, sitepkgs)
+    tgz = build_app_tgz(STAGE, sitepkgs, sitepkgs_arm)
     size_mb = tgz.stat().st_size / 1048576
     print(f"      {size_mb:.1f} MB")
 
@@ -596,7 +607,7 @@ def build() -> Path:
 
     print("[5/5] 打包 fpk ...")
     DIST.mkdir(parents=True, exist_ok=True)
-    fpk = DIST / f"{APPNAME}-{VERSION}-x86.fpk"
+    fpk = DIST / f"{APPNAME}-{VERSION}-all.fpk"
     with tarfile.open(fpk, "w:gz", compresslevel=6) as tar:
         for name in ("manifest", "ICON.PNG", "ICON_256.PNG", "app.tgz"):
             ti = tar.gettarinfo(str(STAGE / name), name)
