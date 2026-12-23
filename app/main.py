@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import base64
+import hmac
 import io
 import json
 import logging
@@ -16,9 +18,9 @@ from urllib.parse import quote
 
 import cv2
 import numpy as np
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import config, storage
@@ -35,7 +37,7 @@ from .imaging import (
 from .ocr.engine import OcrEngine
 from .ocr.table import build_table, grid_to_markdown
 
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 APP_NAME = "正页 PageFix"
 
 logger = logging.getLogger("pagefix")
@@ -43,6 +45,40 @@ logger = logging.getLogger("pagefix")
 app = FastAPI(title=APP_NAME, version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
 config.ensure_dirs()
 storage.init()
+
+
+def _unauthorized() -> JSONResponse:
+    """统一的 401 响应，带 Basic 挑战，让浏览器弹出登录框。"""
+    return JSONResponse(
+        status_code=401,
+        content={"error": "需要访问密码"},
+        headers={"WWW-Authenticate": 'Basic realm="PageFix", charset="UTF-8"'},
+    )
+
+
+@app.middleware("http")
+async def access_guard(request: Request, call_next):
+    """访问鉴权：所有页面、静态资源与 API 均需密码。
+
+    密码由 PAGEFIX_ACCESS_PASSWORD 提供（飞牛打包来自向导 wizard_access_password）。
+    未配置密码时直接放行，兼容本地开发；打包环境由向导强制填写，不会出现空密码。
+    /api/health 保持免鉴权，供生命周期脚本检测服务就绪。
+    """
+    password = config.ACCESS_PASSWORD
+    if not password or request.url.path == "/api/health":
+        return await call_next(request)
+
+    header = request.headers.get("authorization", "")
+    if not header.lower().startswith("basic "):
+        return _unauthorized()
+    try:
+        decoded = base64.b64decode(header.split(" ", 1)[1], validate=True).decode("utf-8")
+        _user, supplied = decoded.split(":", 1)
+    except (ValueError, UnicodeDecodeError):
+        return _unauthorized()
+    if not hmac.compare_digest(supplied, password):
+        return _unauthorized()
+    return await call_next(request)
 
 
 @app.get("/files/{file_path:path}", include_in_schema=False)

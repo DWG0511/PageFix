@@ -37,7 +37,7 @@ SITEPKGS_ARM = ROOT / "_draft" / "fpk_build" / "sitepkgs-aarch64"
 DIST = ROOT / "dist"
 
 APPNAME = "PageFix"
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 DISPLAY_NAME = "正页"
 PORT = 8765
 DATA_PATH = "${TRIM_PKGVAR}"
@@ -58,7 +58,7 @@ service_port    = {PORT}
 checkport       = true
 disable_authorization_path = false
 fpk_version     = {VERSION}
-changelog       = 2.0.4：修复局域网 IPv4 无法访问（显式开启 IPv4/IPv6 双栈监听，未生效时自动回退 0.0.0.0）；x86 与 ARM 合并为单一安装包，启动时按设备架构自动选择依赖。
+changelog       = 2.0.5：按飞牛审核要求加固安全——默认仅监听 IPv4（不开公网 IPv6），IPv6 需在向导中显式开启并知悉风险；所有页面与接口增加 HTTP Basic 访问密码鉴权（向导设置）。
 """
 
 PRIVILEGE = {
@@ -92,16 +92,43 @@ UI_CONFIG = {
 
 WIZARD_INSTALL = [
     {
+        "stepTitle": "访问安全设置",
+        "items": [
+            {
+                "type": "text",
+                "field": "wizard_access_password",
+                "label": "访问密码（必填，至少 6 位）",
+                "initValue": "",
+                "rules": [
+                    {"required": True, "message": "请设置访问密码"},
+                    {"pattern": "^.{6,}$", "message": "密码至少 6 位"},
+                ],
+            },
+            {
+                "type": "radio",
+                "field": "wizard_ipv6_enabled",
+                "label": "IPv6 双栈监听（默认关闭；开启后公网可能直接访问本服务，风险自负）",
+                "initValue": "false",
+                "options": [
+                    {"label": "关闭（推荐，仅局域网 IPv4）", "value": "false"},
+                    {"label": "开启（有公网暴露风险）", "value": "true"},
+                ],
+            },
+            {
+                "type": "tips",
+                "helpText": "安全提示：应用默认仅监听局域网 IPv4，不监听公网 IPv6。若开启 IPv6，请确保已配置防火墙与强密码。",
+            },
+        ],
+    },
+    {
         "stepTitle": "安装说明",
         "items": [
             {
                 "type": "tips",
-                "helpText": "正页会占用端口 8765。安装完成后可从飞牛桌面图标打开，"
-                            "也可在同一局域网用手机浏览器访问 http://<飞牛IP>:8765 直接拍照扫描。<br>"
-                            "扫描件保存在应用数据目录，卸载不会自动删除。",
+                "helpText": "正页占用端口 8765，访问时需输入上面设置的密码。扫描件保存在应用数据目录，卸载不会自动删除。",
             }
         ],
-    }
+    },
 ]
 
 WIZARD_UNINSTALL = [
@@ -129,7 +156,14 @@ LOG_FILE="${VAR_DIR}/app.log"
 PID_FILE="${VAR_DIR}/app.pid"
 PORT="${TRIM_SERVICE_PORT:-__PORT__}"
 # 默认双栈：域名只有 AAAA 记录时也能进来
-HOST_PREF="${PAGEFIX_HOST:-::}"
+HOST_PREF="${PAGEFIX_HOST:-0.0.0.0}"
+# 安全：默认 IPv4-only，仅当向导中显式开启 IPv6 时才允许双栈（公网暴露风险自负）
+if [ "$wizard_ipv6_enabled" = "true" ]; then
+  HOST_PREF="::"
+  IPV6_ENABLED=1
+else
+  IPV6_ENABLED=0
+fi
 # 单包双架构：依赖分别放在 site-packages-x86_64 / site-packages-aarch64
 case "$(uname -m)" in
   aarch64|arm64) SITE_DIR="${APP_DIR}/site-packages-aarch64" ;;
@@ -207,6 +241,8 @@ launch() {
   PAGEFIX_DATA="$VAR_DIR" \
   PAGEFIX_PORT="$PORT" \
   PAGEFIX_HOST="$host" \
+  PAGEFIX_ACCESS_PASSWORD="$wizard_access_password" \
+  PAGEFIX_IPV6_ENABLED="$IPV6_ENABLED" \
   PYTHONPATH="${APP_DIR}:${SITE_DIR}" \
   PYTHONUNBUFFERED=1 \
     nohup "$py" "${APP_DIR}/run.py" --no-browser >> "$LOG_FILE" 2>&1 &
@@ -604,6 +640,7 @@ def build() -> Path:
     for name, content in SCRIPTS.items():
         _write(STAGE / "cmd" / name, content.replace("__PORT__", str(PORT)), 0o755)
     _write_json(STAGE / "wizard" / "config", [])
+    _write_json(STAGE / "wizard" / "install", WIZARD_INSTALL)
 
     print("[5/5] 打包 fpk ...")
     DIST.mkdir(parents=True, exist_ok=True)

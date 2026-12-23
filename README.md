@@ -153,7 +153,7 @@ fpk 的桌面入口登记为 `type: url` + `port: 8765`：装好后点「正页�
 
 想用自己的域名，两条路都行：
 
-1. **域名 + 端口直连（最省事）**：域名加 A / AAAA 记录指向飞牛，浏览器访问 `http://<你的域名>:8765`。启动脚本默认 `PAGEFIX_HOST=::` 走 IPv6 双栈，内核不支持时自动回退 `0.0.0.0`；确认飞牛防火墙已放行 8765。注意这时是明文 HTTP，只适合内网或做过访问控制的场景。
+1. **域名 + 端口直连（最省事）**：域名加 A / AAAA 记录指向飞牛，浏览器访问 `http://<你的域名>:8765`。启动脚本默认仅监听 IPv4（`0.0.0.0`），不监听公网 IPv6；如需 IPv6 双栈，须在飞牛应用的安装向导中显式开启并知悉公网暴露风险。所有访问均需输入向导中设置的密码。注意这时是明文 HTTP，只适合内网或做过访问控制的场景。
 2. **反代到 443（推荐）**：在飞牛的 Nginx 里把域名 `location /` 反代到 `http://127.0.0.1:8765`，带上 `client_max_body_size 128m`（单次导入上限 40MB，留余量）和 `proxy_read_timeout 600s`（OCR / 批量导出较慢）。这样走 HTTPS，端口对外只暴露 443。
 
 > 若面板开启了 HSTS，浏览器会把 `http://<域名>:8765` 强升成 `https://`，导致端口直连打不开——这种环境请走第 2 条反代。
@@ -210,6 +210,8 @@ FastAPI（app/main.py）
 |---|---|---|
 | `PAGEFIX_DATA` | `./data` | 数据目录 |
 | `PAGEFIX_PORT` | `8765` | 监听端口；便携版把它当作**起始端口**，占用时自动向后试 20 个 |
+| `PAGEFIX_ACCESS_PASSWORD` | 空 | 访问密码；设置后所有页面与接口需 HTTP Basic 认证（飞牛打包由向导设置） |
+| `PAGEFIX_IPV6_ENABLED` | 空 | 设为 `1` 才允许 IPv6 双栈监听，默认关闭避免公网暴露 |
 | `PAGEFIX_HOST` | `0.0.0.0`（源码/Docker）<br>`127.0.0.1`（便携版） | 监听地址；便携版想给手机访问需显式设为 `0.0.0.0` |
 | `PAGEFIX_MAX_UPLOAD_MB` | `40` | 单张图片上限 |
 | `PAGEFIX_FULL_SIDE` | `4000` | 处理图最长边像素 |
@@ -256,7 +258,7 @@ python -m PyInstaller --noconfirm --distpath dist/win --workpath _draft/pyi pack
 - 剔除了 OpenCV 的 ffmpeg 视频编解码库（40MB），本应用只做图片解码，不受影响。
 - onedir 而非 onefile：onefile 每次启动要解压约 320MB 到临时目录，冷启动 10 秒以上。
 
-### 飞牛 fpk 应用包（2.0.4 起：x86 与 ARM 单包）
+### 飞牛 fpk 应用包（2.0.5 起：x86 与 ARM 单包 + 访问鉴权）
 
 ```bash
 # 1) 下载 x86_64 依赖（跳过 Windows 专属包）
@@ -278,7 +280,7 @@ python -m pip download --only-binary=:all: \
 python packaging/build_fpk.py
 ```
 
-产物 `dist/PageFix-2.0.4-all.fpk`。包内 `site-packages-x86_64/` 与 `site-packages-aarch64/` 各含一套 CPython 3.12 原生依赖，`cmd/main` 按 `uname -m` 选择对应目录；商店显示为 x86 & ARM。包结构与官方契约一致：
+产物 `dist/PageFix-2.0.5-all.fpk`。包内 `site-packages-x86_64/` 与 `site-packages-aarch64/` 各含一套 CPython 3.12 原生依赖，`cmd/main` 按 `uname -m` 选择对应目录；商店显示为 x86 & ARM。包结构与官方契约一致：
 
 ```
 manifest              appname/version/platform/service_port/install_dep_apps/checksum

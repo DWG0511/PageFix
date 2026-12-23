@@ -27,12 +27,11 @@ def _local_ip() -> str:
 
 
 def _dualstack_socket(port: int) -> socket.socket | None:
-    """IPv6 双栈监听：显式设 IPV6_V6ONLY=0。
+    """IPv6 双栈监听（仅当用户显式开启 IPv6 时使用）。
 
-    仅 bind("::") 能否接收 IPv4 取决于内核参数 net.ipv6.bindv6only。
-    部分 NAS / 加固系统把它设为 1，此时只监听 IPv6，局域网 IPv4 无法访问
-    （只有 IPv6 / AAAA 域名能进来）。对套接字显式关闭 v6only 后 IPv4 + IPv6
-    都可用；失败返回 None，由调用方回退常规 host 监听。
+    bind("::") 能否接收 IPv4 取决于内核参数 net.ipv6.bindv6only；显式关闭
+    v6only 可让 IPv4 + IPv6 同时进入。默认不启用：公网 IPv6 会让服务直接暴露，
+    因此只有 PAGEFIX_IPV6_ENABLED=1（向导中用户主动勾选）时才调用本函数。
     """
     if not socket.has_ipv6:
         return None
@@ -71,12 +70,15 @@ def main() -> None:
 
         threading.Thread(target=_open, daemon=True).start()
 
-    dual = _dualstack_socket(port) if host in ("::", "[::]") else None
-    if dual is not None:
-        print(f"  监听地址 : [::]:{port}（IPv4 + IPv6 双栈）")
-        srv = uvicorn.Server(uvicorn.Config("app.main:app", log_level="info", access_log=False))
-        srv.run(sockets=[dual])
-        return
+    # 默认 IPv4-only（0.0.0.0）：只监听局域网 IPv4，不监听公网 IPv6。
+    # 仅当用户通过向导显式开启 IPv6 时才建立双栈 socket，并在日志中提示风险。
+    if config.IPV6_ENABLED and host in ("::", "[::]"):
+        dual = _dualstack_socket(port)
+        if dual is not None:
+            print(f"  [安全提示] 监听地址 : [::]:{port}（IPv4 + IPv6 双栈，IPv6 可能暴露到公网）")
+            srv = uvicorn.Server(uvicorn.Config("app.main:app", log_level="info", access_log=False))
+            srv.run(sockets=[dual])
+            return
 
     uvicorn.run("app.main:app", host=host, port=port, log_level="info", access_log=False)
 

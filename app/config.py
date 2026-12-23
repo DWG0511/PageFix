@@ -58,6 +58,12 @@ FULL_MAX_SIDE = int(env("FULL_SIDE", "4000"))
 HOST = env("HOST", "0.0.0.0")
 PORT = int(env("PORT", "8765"))
 
+# 访问鉴权：设置密码后，所有页面与接口都需要 HTTP Basic 认证。
+# 飞牛打包由向导 wizard_access_password 提供；本地/Docker 可用 PAGEFIX_ACCESS_PASSWORD。
+ACCESS_PASSWORD = env("ACCESS_PASSWORD", "")
+# 是否允许 IPv6 双栈监听（默认关闭，避免公网 IPv6 暴露；开启需用户显式确认风险）
+IPV6_ENABLED = env("IPV6_ENABLED", "").lower() in ("1", "true", "yes")
+
 FILTERS = [
     ("original", "原图"),
     ("enhance", "增强"),
