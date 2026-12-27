@@ -15,6 +15,7 @@ const S = {
   exportType: 'pdf',
   exportMode: 'a4',
   exportDpi: 200,
+  previewOpen: false,
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -562,7 +563,7 @@ function bindGlobal() {
   // 拖拽导入
   let dragDepth = 0;
   window.addEventListener('dragenter', (e) => {
-    if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+    if (S.previewOpen || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
     dragDepth++;
     $('#dropOverlay').hidden = false;
   });
@@ -570,9 +571,9 @@ function bindGlobal() {
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) $('#dropOverlay').hidden = true;
   });
-  window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+  window.addEventListener('dragover', (e) => { if (!S.previewOpen && e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
   window.addEventListener('drop', async (e) => {
-    if (!e.dataTransfer?.files?.length) return;
+    if (S.previewOpen || !e.dataTransfer?.files?.length) return;
     e.preventDefault();
     dragDepth = 0;
     $('#dropOverlay').hidden = true;
@@ -581,6 +582,7 @@ function bindGlobal() {
 
   // 粘贴
   window.addEventListener('paste', async (e) => {
+    if (S.previewOpen) return;
     const items = [...(e.clipboardData?.items || [])].filter((i) => i.type.startsWith('image/'));
     if (!items.length) return;
     e.preventDefault();
@@ -665,6 +667,30 @@ function bindGlobal() {
   // 导出
   $('#btnExport').addEventListener('click', openExport);
   $('#btnDoExport').addEventListener('click', doExport);
+
+  // 打印预览
+  $('#btnPrint').addEventListener('click', openPreview);
+  $('#mbPrint').addEventListener('click', openPreview);
+  $('#btnPpClose').addEventListener('click', closePreview);
+  $('#btnPpPrint').addEventListener('click', printPreview);
+  window.addEventListener('beforeprint', onBeforePrint);
+  window.addEventListener('afterprint', onAfterPrint);
+  // 工作区内 Ctrl/⌘+P 先进入预览，由用户确认版式后再触发系统打印；
+  // 已在预览模式内则放行浏览器默认打印，确保打印的就是预览版式。
+  window.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+    if (e.key.toLowerCase() !== 'p') return;
+    if (S.previewOpen) {
+      // 预览里放行系统打印，但页面图还没就绪时先拦住，避免打出空白页
+      if ($('#btnPpPrint').disabled) {
+        e.preventDefault();
+        toast('页面正在加载，请稍候再打印');
+      }
+      return;
+    }
+    e.preventDefault();
+    openPreview();
+  }, true);
   $('#expType').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     $$('#expType button').forEach((x) => x.classList.remove('on'));
@@ -701,6 +727,11 @@ function bindGlobal() {
   $$('[data-close]').forEach((b) => b.addEventListener('click', () => closeModal(b.closest('.modal'))));
   $$('.modal').forEach((m) => m.addEventListener('click', (e) => { if (e.target === m) closeModal(m); }));
   window.addEventListener('keydown', (e) => {
+    if (S.previewOpen) {
+      // 预览模式下只响应 Esc 退出，避免方向键/Delete 误操作背后的页面列表
+      if (e.key === 'Escape') { e.preventDefault(); closePreview(); }
+      return;
+    }
     if (e.key === 'Escape') $$('.modal').forEach((m) => m.hidden || closeModal(m));
     if (e.target.matches('input, textarea')) return;
     if (e.key === 'ArrowLeft') { const b = $('#btnPrev'); if (!b.disabled) b.click(); }
@@ -756,6 +787,165 @@ async function ocrAll() {
   } catch (e) {
     toast('识别失败：' + e.message, true);
   } finally { setBusy(false); }
+}
+
+/* ---------------- 打印预览 ---------------- */
+let previewToken = 0;
+let previewDirectPrint = false;
+let previewInertEls = null;
+
+function previewDocName() {
+  return ($('#docTitle').value || '').trim() || '未命名扫描';
+}
+
+function setPreviewInert(on) {
+  if (on) {
+    previewInertEls = $$('body > *').filter((el) => el.id !== 'printPreview' && el.tagName !== 'SCRIPT');
+    previewInertEls.forEach((el) => { el.inert = true; });
+  } else if (previewInertEls) {
+    previewInertEls.forEach((el) => { el.inert = false; });
+    previewInertEls = null;
+  }
+}
+
+/* 按当前页面顺序生成 A4 纸张版式；使用全尺寸处理图（full）保证打印清晰度 */
+function buildPreview() {
+  const box = $('#printPreview');
+  const sheets = $('#ppSheets');
+  const name = previewDocName();
+  const total = S.pages.length;
+
+  $('#ppDocName').textContent = name;
+  $('#ppDocName').title = name;
+  $('#ppMeta').textContent = `A4 纵向 · 共 ${total} 页`;
+  box.setAttribute('aria-label', `打印预览：${name}`);
+  sheets.innerHTML = '';
+
+  const frag = document.createDocumentFragment();
+  S.pages.forEach((p, i) => {
+    const sheet = document.createElement('section');
+    sheet.className = 'print-sheet';
+    sheet.setAttribute('aria-label', `第 ${i + 1} 页，共 ${total} 页`);
+
+    const body = document.createElement('div');
+    body.className = 'print-sheet-body';
+    const img = document.createElement('img');
+    img.src = vurl(p.full || p.preview, p._v);
+    img.alt = `${name} 第 ${i + 1} 页`;
+    img.draggable = false;
+    img.loading = 'eager';
+    body.appendChild(img);
+
+    const foot = document.createElement('div');
+    foot.className = 'print-sheet-foot';
+    const docName = document.createElement('span');
+    docName.className = 'pf-name';
+    docName.textContent = name;
+    const pageNo = document.createElement('span');
+    pageNo.className = 'pf-num';
+    pageNo.textContent = `第 ${i + 1} 页 / 共 ${total} 页`;
+    foot.append(docName, pageNo);
+
+    sheet.append(body, foot);
+    frag.appendChild(sheet);
+  });
+  sheets.appendChild(frag);
+}
+
+/* 等所有页面图加载并解码完成（带超时），避免打印早于图片就绪出现空白页 */
+async function waitPreviewImages(timeout = 8000) {
+  const imgs = $$('#ppSheets img');
+  if (!imgs.length) return true;
+  const ready = (im) => new Promise((resolve) => {
+    const done = () => {
+      const d = typeof im.decode === 'function' ? im.decode().catch(() => {}) : Promise.resolve();
+      d.then(() => resolve(im.naturalWidth > 0));
+    };
+    if (im.complete) { done(); return; }
+    im.addEventListener('load', done, { once: true });
+    im.addEventListener('error', done, { once: true });
+  });
+  const all = Promise.all(imgs.map(ready)).then((rs) => rs.every(Boolean));
+  const timeoutP = new Promise((resolve) => setTimeout(() => resolve(false), timeout));
+  return Promise.race([all, timeoutP]);
+}
+
+async function openPreview() {
+  if (!S.pages.length) { toast('还没有可预览的页面', true); return false; }
+  if (S.previewOpen) return true;
+  // 让正在编辑的文档标题先失焦提交，预览页脚与保存的名称保持一致
+  if (document.activeElement === $('#docTitle')) $('#docTitle').blur();
+
+  const box = $('#printPreview');
+  const btn = $('#btnPpPrint');
+  S.previewOpen = true;
+  const token = ++previewToken;
+  buildPreview();
+  box.hidden = false;
+  document.body.classList.add('preview-open');
+  setPreviewInert(true);
+  $('#ppViewport').scrollTop = 0;
+
+  btn.disabled = true;
+  btn.textContent = '加载中…';
+  const ok = await waitPreviewImages();
+  if (!S.previewOpen || token !== previewToken) return false;
+  btn.disabled = false;
+  btn.textContent = '打印';
+  if (!ok) toast('部分页面图片未加载完成，可稍候再打印', true);
+  btn.focus({ preventScroll: true });
+  return ok;
+}
+
+function closePreview() {
+  if (!S.previewOpen) return;
+  S.previewOpen = false;
+  previewToken++;
+  $('#printPreview').hidden = true;
+  $('#ppSheets').innerHTML = '';
+  document.body.classList.remove('preview-open');
+  setPreviewInert(false);
+  const btn = $('#btnPrint');
+  if (btn) btn.focus({ preventScroll: true });
+}
+
+async function printPreview() {
+  if (!S.previewOpen) return;
+  const btn = $('#btnPpPrint');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const ok = await waitPreviewImages(6000);
+    if (!S.previewOpen) return;
+    if (!ok) toast('有页面图片尚未加载完成，打印结果可能缺页', true);
+    // 等两帧让布局稳定，再唤起系统打印对话框
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    if (!S.previewOpen) return;
+    window.print();
+  } finally {
+    setTimeout(() => {
+      if (!S.previewOpen) return;
+      btn.disabled = false;
+      btn.textContent = '打印';
+    }, 200);
+  }
+}
+
+/* 浏览器菜单打印 / 预览内 Ctrl+P 的兜底：确保打印内容始终是预览纸张 */
+function onBeforePrint() {
+  if (S.previewOpen || !S.pages.length) return;
+  buildPreview();
+  $('#printPreview').hidden = false;
+  previewDirectPrint = true;
+}
+
+function onAfterPrint() {
+  if (!previewDirectPrint) return;
+  previewDirectPrint = false;
+  if (!S.previewOpen) {
+    $('#printPreview').hidden = true;
+    $('#ppSheets').innerHTML = '';
+  }
 }
 
 /* ---------------- 导出 ---------------- */
