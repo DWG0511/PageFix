@@ -34,7 +34,7 @@ Windows 版为便携式：内置 Python 运行时与 OCR 模型，无需安装�
 装机前可先自检包是否完整：
 
 ```bash
-python packaging/verify_fpk.py PageFix-2.0.3-x86.fpk
+python packaging/verify_fpk.py PageFix-2.0.5-all.fpk
 ```
 
 fpk 依赖飞牛官方运行时 `python312`（安装时由系统自动拉取），应用本体内置了全部 Linux 依赖（含 OCR 模型），装完不需要联网即可跑 OCR。扫描件存放在应用数据目录，卸载不会自动删除。

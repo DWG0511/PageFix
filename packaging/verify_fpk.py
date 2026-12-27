@@ -160,17 +160,38 @@ def main(fpk_path: Path) -> int:
     check((app_tmp / "run.py").exists(), "含启动脚本 run.py")
     check((app_tmp / "app" / "main.py").exists(), "含应用代码 app/main.py")
     check((app_tmp / "app" / "web" / "index.html").exists(), "含前端 app/web/index.html")
-    sp = app_tmp / "site-packages"
-    check(sp.exists(), "含内置依赖 site-packages/")
-    for mod in ("fastapi", "cv2", "numpy", "onnxruntime", "rapidocr", "pymupdf"):
-        check((sp / mod).exists(), f"依赖包含 {mod}")
 
-    ort_so = list((sp / "onnxruntime" / "capi").glob("*.so"))
-    if ort_so:
-        head = ort_so[0].read_bytes()[:4]
-        check(head[:4] == b"\x7fELF", "onnxruntime 为 Linux ELF 二进制")
-    models = list((sp / "rapidocr" / "models").glob("*.onnx"))
-    check(len(models) >= 2, "内置 OCR 模型", f"{len(models)} 个")
+    # 2.0.5 起单包双架构：按 manifest platform 检查对应的 site-packages-* 目录；
+    # 旧版单架构包（site-packages/）仍保持兼容校验。
+    platform = mf.get("platform", "")
+    site_specs = []
+    if platform in ("x86", "all"):
+        site_specs.append(("site-packages-x86_64", "x86_64", 0x3E))
+    if platform in ("arm", "all"):
+        site_specs.append(("site-packages-aarch64", "aarch64", 0xB7))
+    if not any((app_tmp / n).exists() for n, _, _ in site_specs):
+        legacy = app_tmp / "site-packages"
+        if legacy.exists():
+            site_specs = [("site-packages", "x86_64", 0x3E)]
+    for name, arch, machine in site_specs:
+        sp = app_tmp / name
+        check(sp.exists(), f"含内置依赖 {name}/")
+        if not sp.exists():
+            continue
+        for mod in ("fastapi", "cv2", "numpy", "onnxruntime", "rapidocr", "pymupdf"):
+            check((sp / mod).exists(), f"{name} 依赖包含 {mod}")
+
+        ort_so = list((sp / "onnxruntime" / "capi").glob("*.so"))
+        if not ort_so:
+            check(False, f"{name} 含 onnxruntime 原生库")
+        else:
+            head = ort_so[0].read_bytes()[:20]
+            check(head[:4] == b"\x7fELF", f"{name} onnxruntime 为 Linux ELF 二进制")
+            e_machine = int.from_bytes(head[18:20], "little") if len(head) >= 20 else 0
+            check(e_machine == machine, f"{name} onnxruntime 架构为 {arch}",
+                  f"e_machine=0x{e_machine:x}")
+        models = list((sp / "rapidocr" / "models").glob("*.onnx"))
+        check(len(models) >= 2, f"{name} 内置 OCR 模型", f"{len(models)} 个")
 
     print("\n⑦ 体积")
     total = sum(m.size for m in members)
