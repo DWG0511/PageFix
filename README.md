@@ -278,22 +278,28 @@ python -m pip download --only-binary=:all: \
   --python-version 312 --implementation cp --abi cp312 \
   -d packaging/fpk/wheels-arm -r requirements-linux.txt
 
-# 3) 构建（manifest platform=all，产物约 397 MB）
-python packaging/build_fpk.py
+# 3) 安装官方 fnpack（1.3.4+，见 https://developer.fnnas.com/docs/cli/fnpack/），
+#    本地调试生成未签名包：
+python packaging/build_fpk.py --nosign
+#    正式签名包（先导入开发者证书，或直接传入密钥与证书）：
+fnpack cert import -key ./developer.key -crt ./developer.crt
+python packaging/build_fpk.py --key ./developer.key --cert ./developer.crt
 ```
 
-产物 `dist/PageFix-2.0.6-all.fpk`。包内 `site-packages-x86_64/` 与 `site-packages-aarch64/` 各含一套 CPython 3.12 原生依赖，`cmd/main` 按 `uname -m` 选择对应目录；商店显示为 x86 & ARM。包结构与官方契约一致：
+产物 `dist/PageFix-2.0.6-all.fpk`。构建脚本按官方开发文档组织 fnpack 项目（`app/` + `cmd/` + `config/` + `wizard/` + `manifest` + 图标），由官方 `fnpack build` 校验并生成 `app.tgz`、`manifest.checksum` 与 `.fpk`；本地调试包仅用于安装测试，正式上架必须使用当前开发者的有效证书签名（`META-INF/`）。
+
+包内 `site-packages-x86_64/` 与 `site-packages-aarch64/` 各含一套 CPython 3.12 原生依赖，`cmd/main` 按 `uname -m` 选择对应目录；商店显示为 x86 & ARM。包结构与官方文档一致：
 
 ```
-manifest              appname/version/platform/service_port/install_dep_apps/checksum
+manifest              appname/version/platform/os_min_version/service_port/install_dep_apps/checksum
 ICON.PNG  ICON_256.PNG
-app.tgz               应用代码 + 双架构 site-packages-* + 桌面入口 ui/
-cmd/                  main(start/stop/status) + install_*/uninstall_*/config_*
+app.tgz               应用运行时 + 双架构 site-packages-* + 桌面入口 ui/
+cmd/                  main(start/stop/status) + install_*/uninstall_*/upgrade_*/config_*
 config/               privilege(package 用户) + resource
-wizard/               install / uninstall 提示
+wizard/               install / uninstall 向导与 config
 ```
 
-`manifest.checksum` 是 `app.tgz` 的 MD5，构建脚本自动计算。`cmd/main` 的 `status` 按契约返回 0（运行中）/ 3（未运行），并校验进程命令行防止 PID 复用误判。
+入口 `app/ui/config` 使用 `type=url` + 独立端口 8765（自带 HTTP Basic 访问密码鉴权），图标为 `images/icon_{0}.png`。`manifest.checksum` 由 fnpack 生成（`app.tgz` 的 MD5）。`cmd/main` 的 `status` 按契约返回 0（运行中）/ 3（未运行），并校验进程命令行防止 PID 复用误判。
 
 ### 容器镜像（可选）
 

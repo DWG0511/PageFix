@@ -1,26 +1,28 @@
 """构建飞牛 fnOS 应用包（.fpk）
 
-结构依据 fnOS 官方开发者契约：
-    .fpk (gzip tar)
-      ├── manifest              INI 风格键值，含 checksum=app.tgz 的 MD5
-      ├── ICON.PNG              64×64
-      ├── ICON_256.PNG          256×256
-      ├── app.tgz               应用运行时（解压到 TRIM_APPDEST）
-      ├── cmd/                  install_init/install_callback/uninstall_*/config_*/main
-      ├── config/               privilege、resource
-      └── wizard/               安装与卸载向导（可选）
+按官方开发文档（https://developer.fnnas.com/docs/guide/）组织 fnpack 项目：
+    <stage>/app/                 应用运行时（fnpack 打包为 app.tgz，安装到 TRIM_APPDEST）
+      ├── app/                   应用源码（FastAPI + 前端）
+      ├── ui/config, ui/images/  桌面入口配置与入口图标
+      └── site-packages-*        双架构 manylinux 依赖
+    <stage>/manifest             INI 风格键值（fnpack 自动追加 checksum）
+    <stage>/ICON.PNG, ICON_256.PNG
+    <stage>/cmd/                 生命周期脚本（install/upgrade/uninstall/config/main）
+    <stage>/config/              privilege、resource
+    <stage>/wizard/              install / uninstall 向导
 
-运行环境：依赖 fnOS 官方 python312 运行时（manifest 的 install_dep_apps 声明），
-本包内置全部 pip 依赖的 manylinux wheel 解包产物，安装后无需联网即可启动。
+最终由官方 fnpack 1.3.x 执行校验、生成 app.tgz / manifest checksum 并打包为 .fpk；
+运行环境依赖 fnOS 官方 python312 运行时（install_dep_apps 声明）。
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
-import re
-import io
 import json
+import os
+import re
 import shutil
-import stat
+import subprocess
 import tarfile
 import time
 import zipfile
@@ -31,10 +33,8 @@ FPK_WORK = ROOT / "packaging" / "fpk"
 WHEELS = FPK_WORK / "wheels"
 WHEELS_ARM = FPK_WORK / "wheels-arm"
 STAGE = ROOT / "_draft" / "fpk_build" / "stage"
-APP_TGZ_DIR = ROOT / "_draft" / "fpk_build" / "app_tgz"
-SITEPKGS = ROOT / "_draft" / "fpk_build" / "sitepkgs"
-SITEPKGS_ARM = ROOT / "_draft" / "fpk_build" / "sitepkgs-aarch64"
 DIST = ROOT / "dist"
+FNPACK_DOC = "https://developer.fnnas.com/docs/cli/fnpack/"
 
 APPNAME = "PageFix"
 VERSION = "2.0.6"
@@ -50,14 +50,14 @@ source          = thirdparty
 platform        = all
 maintainer      = DWG0511
 maintainer_url  = https://github.com/DWG0511
+os_min_version  = 1.1.3100
 desktop_uidir   = ui
 desktop_applaunchname = {APPNAME}.main
 install_dep_apps = python312
 ctl_stop        = true
 service_port    = {PORT}
 checkport       = true
-disable_authorization_path = false
-fpk_version     = {VERSION}
+disable_authorization_path = true
 changelog       = 2.0.6：隐私模式——关闭或离开页面自动清空本次会话的扫描文档（含页面图与导出物），下次打开默认新建空白文档，不再自动恢复上次扫描；打印纸张自适应系统所选纸张大小与方向。
 """
 
@@ -71,8 +71,7 @@ UI_CONFIG = {
     ".url": {
         f"{APPNAME}.main": {
             "title": DISPLAY_NAME,
-            "desc": "文档扫描工作台",
-            "icon": "images/{0}.png",
+            "icon": "images/icon_{0}.png",
             "type": "url",
             "protocol": "http",
             "port": str(PORT),
@@ -95,7 +94,7 @@ WIZARD_INSTALL = [
         "stepTitle": "访问安全设置",
         "items": [
             {
-                "type": "text",
+                "type": "password",
                 "field": "wizard_access_password",
                 "label": "访问密码（必填，至少 6 位）",
                 "initValue": "",
@@ -155,9 +154,8 @@ VAR_DIR="${TRIM_PKGVAR}"
 LOG_FILE="${VAR_DIR}/app.log"
 PID_FILE="${VAR_DIR}/app.pid"
 PORT="${TRIM_SERVICE_PORT:-__PORT__}"
-# 默认双栈：域名只有 AAAA 记录时也能进来
-HOST_PREF="${PAGEFIX_HOST:-0.0.0.0}"
 # 安全：默认 IPv4-only，仅当向导中显式开启 IPv6 时才允许双栈（公网暴露风险自负）
+HOST_PREF="${PAGEFIX_HOST:-0.0.0.0}"
 if [ "$wizard_ipv6_enabled" = "true" ]; then
   HOST_PREF="::"
   IPV6_ENABLED=1
@@ -267,6 +265,13 @@ start_app() {
   fi
   mkdir -p "$VAR_DIR"
 
+  # 独立端口必须自带鉴权：向导值使用前再次校验（至少 6 位）
+  if [ -n "${TRIM_SERVICE_PORT:-}" ] && [ "${#wizard_access_password}" -lt 6 ]; then
+    log_msg "ERROR: wizard_access_password missing or shorter than 6 chars"
+    echo "正页启动失败：未设置访问密码（至少 6 位），请在应用中心重新安装或在应用设置中配置访问密码。" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+    return 1
+  fi
+
   local PY
   PY="$(pick_python)" || PY=""
   if [ -z "$PY" ]; then
@@ -291,8 +296,8 @@ start_app() {
     rm -f "$PID_FILE"
   done
 
-  echo "正页启动失败，请查看 ${LOG_FILE}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
-  log_msg "start timeout"
+  echo "正页启动失败：服务未能在 20 秒内就绪（端口 ${PORT} 可能被占用或运行依赖异常），请查看日志 ${LOG_FILE}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+  log_msg "start timeout: host=${HOST_PREF} port=${PORT}"
   return 1
 }
 
@@ -557,21 +562,51 @@ def unpack_wheels(dest: Path, wheels_dir: Path | None = None) -> int:
     return n
 
 
-def build_app_tgz(dest: Path, sitepkgs: Path, sitepkgs_arm: Path) -> Path:
-    """构建 app.tgz：ui/ + app/ + 两套 site-packages-* + run.py，作为 TRIM_APPDEST 内容。"""
-    APP_TGZ_DIR.mkdir(parents=True, exist_ok=True)
+def _find_fnpack(explicit: str | None = None) -> str:
+    cand = explicit or os.environ.get("PAGEFIX_FNPACK") or shutil.which("fnpack")
+    if not cand:
+        local = ROOT / "_draft" / ("fnpack.exe" if os.name == "nt" else "fnpack")
+        if local.exists():
+            cand = str(local)
+    if not cand or not Path(cand).exists():
+        raise SystemExit(
+            "未找到官方 fnpack 工具：请按文档下载并加入 PATH"
+            f"（{FNPACK_DOC}），或使用 --fnpack 指定路径"
+        )
+    return str(Path(cand))
 
-    # 应用代码
+
+def prepare_project() -> Path:
+    """组装官方 fnpack 项目目录，返回项目 app/ 目录。"""
+    _clean(STAGE)
+    app_dir = STAGE / "app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+
+    # manifest / 包图标 / 权限 / 资源
+    _write(STAGE / "manifest", MANIFEST)
+    shutil.copy2(ROOT / "assets" / "icon_64.png", STAGE / "ICON.PNG")
+    shutil.copy2(ROOT / "assets" / "icon_256.png", STAGE / "ICON_256.PNG")
+    _write_json(STAGE / "config" / "privilege", PRIVILEGE)
+    _write_json(STAGE / "config" / "resource", {})
+
+    # 生命周期脚本（LF 换行 + 0755）
+    for name, content in SCRIPTS.items():
+        _write(STAGE / "cmd" / name, content.replace("__PORT__", str(PORT)), 0o755)
+
+    # 安装 / 卸载向导（config 留空数组，fnpack 项目要求 wizard/ 存在）
+    _write_json(STAGE / "wizard" / "config", [])
+    _write_json(STAGE / "wizard" / "install", WIZARD_INSTALL)
+    _write_json(STAGE / "wizard" / "uninstall", WIZARD_UNINSTALL)
+
+    # 应用运行时：app/ 目录内容会被 fnpack 压缩为 app.tgz，解压到 TRIM_APPDEST
     shutil.copytree(
         ROOT / "app",
-        APP_TGZ_DIR / "app",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        dirs_exist_ok=True,
+        app_dir / "app",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
     )
-    shutil.copy2(ROOT / "run.py", APP_TGZ_DIR / "run.py")
-
-    # 让应用内自报版本与包版本一致，避免设置页显示与包版本不符
-    init_py = APP_TGZ_DIR / "app" / "main.py"
+    shutil.copy2(ROOT / "run.py", app_dir / "run.py")
+    # 让应用内自报版本与包版本一致
+    init_py = app_dir / "app" / "main.py"
     if init_py.exists():
         txt = init_py.read_text(encoding="utf-8")
         init_py.write_text(
@@ -579,88 +614,139 @@ def build_app_tgz(dest: Path, sitepkgs: Path, sitepkgs_arm: Path) -> Path:
             encoding="utf-8",
         )
 
-    # 依赖：x86_64 与 aarch64 各一套，运行时按 uname -m 选择
-    for src, name in ((sitepkgs, "site-packages-x86_64"),
-                      (sitepkgs_arm, "site-packages-aarch64")):
-        shutil.copytree(
-            src,
-            APP_TGZ_DIR / name,
-            ignore=shutil.ignore_patterns("tests", "test", "__pycache__", "*.pyc", "benchmarks"),
-            dirs_exist_ok=True,
-        )
-
-    # 桌面入口
-    ui = APP_TGZ_DIR / "ui"
+    # 桌面入口：app/ui/config + app/ui/images/icon_{64,256}.png
+    ui = app_dir / "ui"
     (ui / "images").mkdir(parents=True, exist_ok=True)
     _write_json(ui / "config", UI_CONFIG)
-    shutil.copy2(ROOT / "assets" / "icon_64.png", ui / "images" / "64.png")
-    shutil.copy2(ROOT / "assets" / "icon_256.png", ui / "images" / "256.png")
+    shutil.copy2(ROOT / "assets" / "icon_64.png", ui / "images" / "icon_64.png")
+    shutil.copy2(ROOT / "assets" / "icon_256.png", ui / "images" / "icon_256.png")
+    return app_dir
 
 
-    tgz = dest / "app.tgz"
-    with tarfile.open(tgz, "w:gz", compresslevel=6) as tar:
-        for child in sorted(APP_TGZ_DIR.iterdir()):
-            tar.add(child, arcname=child.name, recursive=True)
-    return tgz
+def _normalize_fpk_modes(fpk: Path) -> None:
+    """把 fnpack 输出的外层 tar 权限规整为 Linux 常规权限。
+
+    Windows 版 fnpack 写入 tar 的文件权限固定为 0666，这里在不改动任何
+    文件内容与顺序的前提下，把 cmd 脚本改为 0755、其余文件 0644、目录 0755。
+    已签名包（含 META-INF/）不做改写，避免破坏签名。
+    """
+    tmp = fpk.with_suffix(".fpk.tmp")
+    with tarfile.open(fpk, "r:gz") as src, tarfile.open(tmp, "w:gz", compresslevel=6) as dst:
+        for m in src.getmembers():
+            if m.name.split("/")[0] == "META-INF":
+                tmp.unlink(missing_ok=True)
+                return  # 官方签名包原样保留
+            data = src.extractfile(m) if m.isfile() else None
+            ti = tarfile.TarInfo(m.name)
+            ti.type = m.type
+            ti.linkname = m.linkname
+            ti.size = m.size
+            ti.mtime = 0
+            if m.isdir():
+                ti.mode = 0o755
+            elif m.name.startswith("cmd/"):
+                ti.mode = 0o755
+            else:
+                ti.mode = 0o644
+            dst.addfile(ti, data)
+    os.replace(tmp, fpk)
 
 
-def build() -> Path:
+def run_fnpack(args: argparse.Namespace) -> Path:
+    exe = _find_fnpack(args.fnpack)
+    DIST.mkdir(parents=True, exist_ok=True)
+    cmd = [exe, "build"]
+    if args.nosign:
+        cmd.append("--nosign")
+    else:
+        if args.key:
+            cmd += ["--key", str(Path(args.key).resolve())]
+        if args.cert:
+            cmd += ["--cert", str(Path(args.cert).resolve())]
+    cmd += ["--directory", str(STAGE)]
+    print("[5/5] 调用官方 fnpack 打包 ...")
+    r = subprocess.run(
+        cmd, cwd=str(DIST), text=True, capture_output=True, encoding="utf-8", errors="replace"
+    )
+    for line in (r.stdout or "").strip().splitlines():
+        print("      " + line)
+    if r.returncode != 0:
+        err = (r.stderr or "").strip()
+        if err:
+            print("      " + err.replace("\n", "\n      "))
+        raise SystemExit(f"fnpack 打包失败（退出码 {r.returncode}）")
+
+    built = DIST / f"{APPNAME}.fpk"
+    if not built.exists():
+        cands = sorted(DIST.glob("*.fpk"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not cands:
+            raise SystemExit("fnpack 未生成 .fpk 文件，请检查上方输出")
+        built = cands[0]
+    if not args.nosign:
+        # 签名包不调整权限，避免破坏 META-INF 签名
+        pass
+    else:
+        _normalize_fpk_modes(built)
+
+    fpk = DIST / f"{APPNAME}-{VERSION}-all.fpk"
+    if built.resolve() != fpk.resolve():
+        os.replace(built, fpk)
+    return fpk
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="构建 PageFix 飞牛 fnOS 应用包（调用官方 fnpack）")
+    p.add_argument("--fnpack", help="fnpack 可执行文件路径（默认取 PATH 或 PAGEFIX_FNPACK）")
+    sign = p.add_mutually_exclusive_group()
+    sign.add_argument("--nosign", action="store_true", help="本地调试用未签名包（不可上架，正式发布需签名）")
+    sign.add_argument("--key", help="开发者私钥路径（与 --cert 同时指定）")
+    p.add_argument("--cert", help="开发者证书路径（developer.crt）")
+    args = p.parse_args()
+    if bool(args.key) != bool(args.cert):
+        p.error("--key 与 --cert 必须同时指定")
+    return args
+
+
+def build(args: argparse.Namespace) -> Path:
     t0 = time.time()
-    _clean(STAGE)
+    print("[1/5] 组装 fnpack 项目（manifest / cmd / config / wizard / 图标 / 入口）...")
+    app_dir = prepare_project()
 
-    print("[1/5] 解包 x86_64 与 aarch64 依赖 ...")
-    sitepkgs = SITEPKGS
-    n = unpack_wheels(sitepkgs, WHEELS)
-    sitepkgs_arm = SITEPKGS_ARM
-    n_arm = unpack_wheels(sitepkgs_arm, WHEELS_ARM)
+    print("[2/5] 解包 x86_64 与 aarch64 依赖 ...")
+    n = unpack_wheels(app_dir / "site-packages-x86_64", WHEELS)
+    n_arm = unpack_wheels(app_dir / "site-packages-aarch64", WHEELS_ARM)
     print(f"      x86_64 {n} 个文件 / aarch64 {n_arm} 个文件")
 
-    print("[2/5] 构建 app.tgz ...")
-    tgz = build_app_tgz(STAGE, sitepkgs, sitepkgs_arm)
-    size_mb = tgz.stat().st_size / 1048576
-    print(f"      {size_mb:.1f} MB")
+    print("[3/5] 校验包图标尺寸 ...")
+    for name, want in (("ICON.PNG", 64), ("ICON_256.PNG", 256)):
+        head = (STAGE / name).read_bytes()[:24]
+        if head[:8] != b"\x89PNG\r\n\x1a\n":
+            raise SystemExit(f"{name} 不是 PNG 文件")
+        w = int.from_bytes(head[16:20], "big")
+        h = int.from_bytes(head[20:24], "big")
+        if (w, h) != (want, want):
+            raise SystemExit(f"{name} 尺寸应为 {want}×{want}，实际 {w}×{h}")
+    print("      64×64 / 256×256 PNG 就绪")
 
-    print("[3/5] 写入 manifest / 图标 / 配置 ...")
-    checksum = hashlib.md5(tgz.read_bytes()).hexdigest()
-    _write(STAGE / "manifest", MANIFEST + f"checksum        = {checksum}\n")
-    shutil.copy2(ROOT / "assets" / "icon_64.png", STAGE / "ICON.PNG")
-    shutil.copy2(ROOT / "assets" / "icon_256.png", STAGE / "ICON_256.PNG")
-    _write_json(STAGE / "config" / "privilege", PRIVILEGE)
-    _write_json(STAGE / "config" / "resource", {})
+    print("[4/5] 校验应用版本与入口配置 ...")
+    main_text = (app_dir / "app" / "main.py").read_text(encoding="utf-8")
+    m = re.search(r'VERSION\s*=\s*"([^"]+)"', main_text)
+    if not m or m.group(1) != VERSION:
+        raise SystemExit(f"应用 VERSION 与包版本不一致：{m.group(1) if m else None} != {VERSION}")
+    for rel in ("ui/config", "ui/images/icon_64.png", "ui/images/icon_256.png"):
+        if not (app_dir / rel).exists():
+            raise SystemExit(f"缺少入口资源 app/{rel}")
+    print(f"      VERSION = {VERSION}，入口 PageFix.main → ui/images/icon_{{0}}.png")
 
-    # 关键：desktop_uidir 指向的 ui/ 必须位于 fpk 根层，
-    # 系统先校验该目录存在，缺失会直接报「应用包不符合系统要求」。
-    ui_root = STAGE / "ui" / "images"
-    ui_root.mkdir(parents=True, exist_ok=True)
-    _write_json(STAGE / "ui" / "config", UI_CONFIG)
-    shutil.copy2(ROOT / "assets" / "icon_64.png", ui_root / "64.png")
-    shutil.copy2(ROOT / "assets" / "icon_256.png", ui_root / "256.png")
-
-    print("[4/5] 写入生命周期脚本 ...")
-    for name, content in SCRIPTS.items():
-        _write(STAGE / "cmd" / name, content.replace("__PORT__", str(PORT)), 0o755)
-    _write_json(STAGE / "wizard" / "config", [])
-    _write_json(STAGE / "wizard" / "install", WIZARD_INSTALL)
-
-    print("[5/5] 打包 fpk ...")
-    DIST.mkdir(parents=True, exist_ok=True)
-    fpk = DIST / f"{APPNAME}-{VERSION}-all.fpk"
-    with tarfile.open(fpk, "w:gz", compresslevel=6) as tar:
-        for name in ("manifest", "ICON.PNG", "ICON_256.PNG", "app.tgz"):
-            ti = tar.gettarinfo(str(STAGE / name), name)
-            ti.mode = 0o644
-            with open(STAGE / name, "rb") as fh:
-                tar.addfile(ti, fh)
-        # cmd 下的脚本必须是 0755，否则安装后无法执行
-        _add_tree(tar, STAGE, "cmd", exec_mode=0o755)
-        for d in ("config", "wizard", "ui"):
-            _add_tree(tar, STAGE, d, exec_mode=0o644)
-
+    fpk = run_fnpack(args)
     print(f"\n完成：{fpk}")
     print(f"  大小 {fpk.stat().st_size / 1048576:.1f} MB  耗时 {time.time() - t0:.0f}s")
-    print(f"  app.tgz MD5 {checksum}")
+    if args.nosign:
+        print("  注意：当前为未签名调试包（--nosign），仅可本地测试；上架需用开发者证书签名后重新打包。")
+    else:
+        print("  签名：已由 fnpack 使用开发者证书处理。")
     return fpk
 
 
 if __name__ == "__main__":
-    build()
+    build(parse_args())

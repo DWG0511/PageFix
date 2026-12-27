@@ -75,6 +75,11 @@ def main(fpk_path: Path) -> int:
         check(need in roots, f"根层存在 {need}")
     if "wizard" in roots:
         check(True, "根层存在 wizard")
+    if any(n.startswith("META-INF/") for n in names):
+        for need in ("META-INF/signature.json", "META-INF/checksums.json", "META-INF/developer.crt"):
+            check(need in names, f"签名包含 {need}")
+    else:
+        warn("未签名调试包（缺少 META-INF/）", "仅可用于本地安装测试，正式上架需用开发者证书经 fnpack build 签名")
 
     print("\n② manifest")
     tmp = Path(tempfile.mkdtemp(prefix="fpkchk_"))
@@ -94,6 +99,7 @@ def main(fpk_path: Path) -> int:
     check(mf.get("ctl_stop") in ("true", "false"), "ctl_stop 合法", mf.get("ctl_stop", ""))
     if "install_dep_apps" in mf:
         check(True, "声明依赖运行时", mf["install_dep_apps"])
+    check(bool(mf.get("os_min_version")), "声明最低系统版本 os_min_version", mf.get("os_min_version", ""))
 
     app_tgz = tmp / "app.tgz"
     real_md5 = hashlib.md5(app_tgz.read_bytes()).hexdigest()
