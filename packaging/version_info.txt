@@ -1,7 +1,7 @@
 VSVersionInfo(
     ffi=FixedFileInfo(
-        filevers=(2, 0, 3, 0),
-        prodvers=(2, 0, 3, 0),
+        filevers=(2, 0, 6, 0),
+        prodvers=(2, 0, 6, 0),
         mask=0x3F,
         flags=0x0,
         OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
                     [
                         StringStruct("CompanyName", "PageFix"),
                         StringStruct("FileDescription", "正页 PageFix 文档扫描"),
-                        StringStruct("FileVersion", "2.0.3"),
+                        StringStruct("FileVersion", "2.0.6"),
                         StringStruct("InternalName", "PageFix"),
                         StringStruct("LegalCopyright", "MIT License"),
                         StringStruct("OriginalFilename", "PageFix.exe"),
                         StringStruct("ProductName", "正页 PageFix"),
-                        StringStruct("ProductVersion", "2.0.3"),
+                        StringStruct("ProductVersion", "2.0.6"),
                     ],
                 )
             ]

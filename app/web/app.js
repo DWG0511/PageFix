@@ -16,6 +16,7 @@ const S = {
   exportMode: 'a4',
   exportDpi: 200,
   previewOpen: false,
+  sessionDocs: new Set(),
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -89,7 +90,7 @@ async function boot() {
   } catch (e) {
     toast('无法连接服务端：' + e.message, true);
   }
-  await restoreLast();
+  await startFresh();
   bindGlobal();
 }
 
@@ -106,23 +107,49 @@ function renderOcrStatus() {
   }
 }
 
-async function restoreLast() {
-  // 支持 ?doc=<id> 直接打开指定文档，便于分享链接
+/* 每次打开都是全新会话：默认新建空白文档，不再恢复上次扫描内容。
+   仍保留 ?doc=<id> 显式打开指定文档（分享链接）。 */
+async function startFresh() {
   const fromUrl = new URLSearchParams(location.search).get('doc');
   if (fromUrl) {
     try {
       await loadDoc(fromUrl);
       return;
-    } catch (_) { /* 落到本地记录 */ }
+    } catch (_) { /* 文档已清理或不存在，落到新建空白文档 */ }
   }
-  const last = localStorage.getItem('cs:lastDoc');
-  if (last) {
+  try { localStorage.removeItem('cs:lastDoc'); } catch (_) { /* 忽略 */ }
+  try {
+    await createDoc('未命名扫描');
+  } catch (e) {
+    S.docId = null;
+    S.pages = [];
+    S.cur = 0;
+    renderAll();
+    toast('新建空白文档失败：' + e.message, true);
+  }
+}
+
+/* ---------------- 关闭页面自动清空 ---------------- */
+let sessionPurged = false;
+
+function purgeSessionOnClose() {
+  if (sessionPurged) return;
+  sessionPurged = true;
+  const ids = [...S.sessionDocs];
+  S.sessionDocs.clear();
+  try { localStorage.removeItem('cs:lastDoc'); } catch (_) { /* 忽略 */ }
+  ids.forEach((id) => {
+    const url = `/api/documents/${encodeURIComponent(id)}/purge`;
+    let queued = false;
     try {
-      await loadDoc(last);
-      return;
-    } catch (_) { localStorage.removeItem('cs:lastDoc'); }
-  }
-  renderAll();
+      if (navigator.sendBeacon) queued = navigator.sendBeacon(url);
+    } catch (_) { queued = false; }
+    if (!queued) {
+      try {
+        fetch(url, { method: 'POST', keepalive: true, credentials: 'same-origin' });
+      } catch (_) { /* 页面正在卸载，尽力而为 */ }
+    }
+  });
 }
 
 /* ---------------- 文档 ---------------- */
@@ -135,7 +162,7 @@ async function createDoc(name) {
   S.docId = d.id;
   S.pages = [];
   S.cur = 0;
-  localStorage.setItem('cs:lastDoc', d.id);
+  S.sessionDocs.add(d.id);
   $('#docTitle').value = d.name;
   renderAll();
   return d.id;
@@ -147,7 +174,7 @@ async function loadDoc(id) {
   S.doc = d;
   S.pages = mapPages(d.pages);
   S.cur = Math.min(S.cur, Math.max(0, S.pages.length - 1));
-  localStorage.setItem('cs:lastDoc', d.id);
+  S.sessionDocs.add(d.id);
   $('#docTitle').value = d.name;
   renderAll();
 }
@@ -547,6 +574,11 @@ function renderMeta() {
 
 /* ---------------- 事件绑定 ---------------- */
 function bindGlobal() {
+  // 关闭/离开页面时自动清空本次会话文档；从 bfcache 返回时重新加载为空白会话
+  window.addEventListener('pagehide', purgeSessionOnClose);
+  window.addEventListener('beforeunload', purgeSessionOnClose);
+  window.addEventListener('pageshow', (e) => { if (e.persisted) window.location.reload(); });
+
   // 文件选择
   $('#btnPick').addEventListener('click', () => $('#fileInput').click());
   $('#btnAddPage').addEventListener('click', () => $('#fileInput').click());
@@ -1022,7 +1054,7 @@ async function openLibrary() {
           await api('/api/documents/' + d.id, { method: 'DELETE' });
           if (d.id === S.docId) {
             S.docId = null; S.pages = []; S.cur = 0;
-            localStorage.removeItem('cs:lastDoc');
+            S.sessionDocs.delete(d.id);
             $('#docTitle').value = '未命名扫描';
             renderAll();
           }

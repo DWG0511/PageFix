@@ -19,14 +19,14 @@
 | 平台 | 文件 | 用法 |
 |---|---|---|
 | Windows 10/11 x64 | `PageFix-2.0.3-Windows-x64.zip` | 解压到任意目录，双击 `PageFix.exe` |
-| 飞牛 fnOS（x86） | `PageFix-2.0.3-x86.fpk` | 应用中心 → 设置 → 手动安装应用 |
+| 飞牛 fnOS（x86 & ARM） | `PageFix-2.0.6-all.fpk` | 应用中心 → 设置 → 手动安装应用 |
 
 Windows 版为便携式：内置 Python 运行时与 OCR 模型，无需安装依赖；数据存在 exe 同级的 `data/` 目录，删目录即彻底卸载，无注册表残留。启动后常驻系统托盘，右键可打开界面或退出。
 
 **飞牛 fpk 安装步骤**
 
 1. 飞牛桌面打开「应用中心」→ 右上角「设置」（齿轮）→「手动安装应用」
-2. 选择 `PageFix-2.0.3-x86.fpk`
+2. 选择 `PageFix-2.0.6-all.fpk`
 3. 弹出「未经验证应用安全提示」时点 **继续安装**（自编译包无官方签名，属正常提示）
 4. 若提示依赖变更（Python 3.12），确认即可，系统会自动启停依赖运行时
 5. 进度走完后桌面出现「正页」图标，点开即用；也可在同网段的手机浏览器访问 `http://<飞牛IP>:8765` 直接拍照扫描
@@ -34,10 +34,10 @@ Windows 版为便携式：内置 Python 运行时与 OCR 模型，无需安装�
 装机前可先自检包是否完整：
 
 ```bash
-python packaging/verify_fpk.py PageFix-2.0.5-all.fpk
+python packaging/verify_fpk.py PageFix-2.0.6-all.fpk
 ```
 
-fpk 依赖飞牛官方运行时 `python312`（安装时由系统自动拉取），应用本体内置了全部 Linux 依赖（含 OCR 模型），装完不需要联网即可跑 OCR。扫描件存放在应用数据目录，卸载不会自动删除。
+fpk 依赖飞牛官方运行时 `python312`（安装时由系统自动拉取），应用本体内置了全部 Linux 依赖（含 OCR 模型），装完不需要联网即可跑 OCR。扫描件存放在应用数据目录，关闭页面时会自动清空本次会话文档；卸载不会自动删除数据目录。
 
 ---
 
@@ -172,6 +172,7 @@ fpk 的桌面入口登记为 `type: url` + `port: 8765`：装好后点「正页�
    - 图片 ZIP / 长图 / Excel / 纯文本；
    - 可叠加斜向平铺水印文字。
 7. **预览与打印**：点击顶栏「打印预览」（或按 `Ctrl+P`，手机端在底部工具条点「打印」）进入预览模式，查看分页、页边距与页脚页码；确认后点击「打印」调起系统打印。纸张大小与方向不固定，由系统打印设置决定，页面与页边距会自动适配所选纸张；预览与打印结果会自动隐藏顶栏、侧栏、操作按钮、弹窗等非打印元素，只保留内容页与必要样式，每页独立分页。
+8. **自动清空**：关闭或离开页面时，本次会话打开的文档会自动从服务端删除（页面图片与导出物一并清理）；下次打开默认新建空白文档，不再自动恢复上次扫描内容。仍可通过带 `?doc=<文档ID>` 的链接显式打开已存在的文档（关闭该页面后同样会清空）。
 
 ---
 
@@ -224,9 +225,9 @@ FastAPI（app/main.py）
 
 所有数据在 `data/` 一个目录内：`db.sqlite3` 是索引，`docs/` 是图片与导出物。
 
-- 备份：直接复制 `data/` 目录。
+- 备份：需要保留扫描件时，请在页面仍打开时直接复制 `data/` 目录或导出文件（下载到本机的文件不受清理影响）。
 - 迁移：把 `data/` 放到新机器的同位置即可。
-- 清理：删除某个文档后其目录会同步删除；导出目录 `docs/<id>/exports/` 只增不减，可定期清理。
+- 清理：关闭或离开页面时，本次会话打开的文档目录（页面图与 `docs/<id>/exports/`）会自动删除；在界面中手动删除文档也会同步删除其目录。
 
 ---
 
@@ -259,7 +260,7 @@ python -m PyInstaller --noconfirm --distpath dist/win --workpath _draft/pyi pack
 - 剔除了 OpenCV 的 ffmpeg 视频编解码库（40MB），本应用只做图片解码，不受影响。
 - onedir 而非 onefile：onefile 每次启动要解压约 320MB 到临时目录，冷启动 10 秒以上。
 
-### 飞牛 fpk 应用包（2.0.5 起：x86 与 ARM 单包 + 访问鉴权）
+### 飞牛 fpk 应用包（2.0.6：x86 与 ARM 单包 + 访问鉴权 + 关闭自动清空）
 
 ```bash
 # 1) 下载 x86_64 依赖（跳过 Windows 专属包）
@@ -281,7 +282,7 @@ python -m pip download --only-binary=:all: \
 python packaging/build_fpk.py
 ```
 
-产物 `dist/PageFix-2.0.5-all.fpk`。包内 `site-packages-x86_64/` 与 `site-packages-aarch64/` 各含一套 CPython 3.12 原生依赖，`cmd/main` 按 `uname -m` 选择对应目录；商店显示为 x86 & ARM。包结构与官方契约一致：
+产物 `dist/PageFix-2.0.6-all.fpk`。包内 `site-packages-x86_64/` 与 `site-packages-aarch64/` 各含一套 CPython 3.12 原生依赖，`cmd/main` 按 `uname -m` 选择对应目录；商店显示为 x86 & ARM。包结构与官方契约一致：
 
 ```
 manifest              appname/version/platform/service_port/install_dep_apps/checksum

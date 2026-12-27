@@ -37,7 +37,7 @@ SITEPKGS_ARM = ROOT / "_draft" / "fpk_build" / "sitepkgs-aarch64"
 DIST = ROOT / "dist"
 
 APPNAME = "PageFix"
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 DISPLAY_NAME = "正页"
 PORT = 8765
 DATA_PATH = "${TRIM_PKGVAR}"
@@ -58,7 +58,7 @@ service_port    = {PORT}
 checkport       = true
 disable_authorization_path = false
 fpk_version     = {VERSION}
-changelog       = 2.0.5：按飞牛审核要求加固安全——默认仅监听 IPv4（不开公网 IPv6），IPv6 需在向导中显式开启并知悉风险；所有页面与接口增加 HTTP Basic 访问密码鉴权（向导设置）。
+changelog       = 2.0.6：隐私模式——关闭或离开页面自动清空本次会话的扫描文档（含页面图与导出物），下次打开默认新建空白文档，不再自动恢复上次扫描；打印纸张自适应系统所选纸张大小与方向。
 """
 
 PRIVILEGE = {

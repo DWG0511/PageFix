@@ -37,7 +37,7 @@ from .imaging import (
 from .ocr.engine import OcrEngine
 from .ocr.table import build_table, grid_to_markdown
 
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 APP_NAME = "正页 PageFix"
 
 logger = logging.getLogger("pagefix")
@@ -258,6 +258,18 @@ def api_delete_doc(doc_id: str) -> dict:
     if not storage.get_doc(doc_id):
         raise HTTPException(404, "文档不存在")
     storage.delete_doc(doc_id)
+    return {"ok": True}
+
+
+@app.post("/api/documents/{doc_id}/purge")
+def api_purge_doc(doc_id: str) -> dict:
+    """关闭页面时清理文档（sendBeacon 仅支持 POST），幂等。
+
+    只删除该文档目录（页面图与导出物）；文档不存在时也返回成功，
+    避免页面卸载时的重复/延迟请求报错。
+    """
+    if storage.get_doc(doc_id):
+        storage.delete_doc(doc_id)
     return {"ok": True}
 
 
