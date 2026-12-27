@@ -817,7 +817,7 @@ function buildPreview() {
 
   $('#ppDocName').textContent = name;
   $('#ppDocName').title = name;
-  $('#ppMeta').textContent = `A4 纵向 · 共 ${total} 页`;
+  $('#ppMeta').textContent = `自适应纸张 · 共 ${total} 页`;
   box.setAttribute('aria-label', `打印预览：${name}`);
   sheets.innerHTML = '';
 

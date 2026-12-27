@@ -531,7 +531,7 @@ svg { display: block; }
   color: var(--muted);
 }
 
-/* A4 纸张：屏幕按宽度等比缩放，打印时固定为实际纸张尺寸 */
+/* 纸张预览：屏幕按 A4 比例参考展示，打印时铺满所选纸张（不锁定纸张大小与方向） */
 .print-sheet {
   box-sizing: border-box;
   flex: 0 0 auto;
@@ -643,9 +643,11 @@ svg { display: block; }
 }
 
 /* ---------------- 打印 ----------------
-   打印时只保留预览纸张：隐藏顶栏、侧栏、工具条、弹窗与提示，
-   每张纸固定 A4 尺寸并按页分页，页边距与页脚页码在这里生效。 */
-@page { size: A4 portrait; margin: 0; }
+   打印时只保留预览纸张：隐藏顶栏、侧栏、工具条、弹窗与提示。
+   不声明 @page size：纸张大小与方向完全交给系统打印设置；
+   每张纸占满一页（宽 100%、高 100vh=页面区域高度），
+   内容居中适配，页边距按纸张宽度等比缩放，每页独立分页。 */
+@page { margin: 0; }
 
 @media print {
   html, body {
@@ -676,12 +678,12 @@ svg { display: block; }
   .pp-sheets { display: block !important; }
   .pp-tip { display: none !important; }
   .print-sheet {
-    width: 210mm !important;
-    height: 296.5mm !important;
+    width: 100% !important;
+    height: 100vh !important;
     aspect-ratio: auto !important;
     margin: 0 !important;
-    padding: 10mm 10mm 7mm !important;
-    gap: 4mm !important;
+    padding: 4.2% 5% 2.4% !important;
+    gap: 2% !important;
     border-radius: 0 !important;
     box-shadow: none !important;
     overflow: hidden !important;
