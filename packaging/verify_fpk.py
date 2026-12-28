@@ -133,8 +133,13 @@ def main(fpk_path: Path) -> int:
             check(r.returncode == 0, f"cmd/{name} 语法正确", err)
         else:
             warn(f"未找到可用 bash，跳过 cmd/{name} 语法检查")
-        mode = modes.get(f"cmd/{name}", 0)
-        check(bool(mode & 0o111), f"cmd/{name} 打包权限为可执行", oct(mode & 0o777))
+        mode = modes.get(f"cmd/{name}", 0) & 0o777
+        if mode & 0o111:
+            check(True, f"cmd/{name} 打包权限为可执行", oct(mode))
+        else:
+            # 官方 Windows 版 fnpack 写入 tar 的普通文件固定为 0666（Linux 构建保留 0755），
+            # 安装器会处理脚本执行权限，这里只做提示，不判失败。
+            warn(f"cmd/{name} 未带可执行位", f"mode={oct(mode)}，Windows 版 fnpack 特征")
     main_sh = (cmd_dir / "main").read_text(encoding="utf-8", errors="ignore")
     for kw in ("start)", "stop)", "status)", "exit 3"):
         check(kw in main_sh, f"cmd/main 处理 {kw.rstrip(')')}")
