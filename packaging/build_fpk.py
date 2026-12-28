@@ -58,7 +58,7 @@ ctl_stop        = true
 service_port    = {PORT}
 checkport       = true
 disable_authorization_path = true
-changelog       = 2.0.6：隐私模式——关闭或离开页面自动清空本次会话的扫描文档（含页面图与导出物），下次打开默认新建空白文档，不再自动恢复上次扫描；打印纸张自适应系统所选纸张大小与方向。
+changelog       = 2.0.6：新增打印预览（顶栏/手机端/Ctrl+P 进入，打印纸张大小与方向自适应系统设置）；隐私模式——关闭或离开页面自动清空本次会话的扫描文档（含页面图与导出物），下次打开默认新建空白文档，不再自动恢复上次扫描。
 """
 
 PRIVILEGE = {
